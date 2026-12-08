@@ -1,25 +1,28 @@
 {
-  "enabled": false,
+  "enabled": true,
   "refresh_minutes": 15,
   "competitions": [
     {
-      "id": "3364",
-      "name": "Atlanta Fall International Open IBJJF Jiu-Jitsu Championship 2026",
-      "url": "https://ibjjf.com/events/3364/athletes-list-by-academy-teams",
+      "id": "3270",
+      "name": "Waco International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
+      "brackets_release_date": "2026-12-04",
+      "url": "https://ibjjf.com/events/3270/athletes-list-by-academy-teams",
       "date": ""
     },
     {
-      "id": "3365",
-      "name": "Atlanta Fall International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
-      "url": "https://ibjjf.com/events/3365/athletes-list-by-academy-teams",
+      "id": "3269",
+      "name": "Waco International Open IBJJF Jiu-Jitsu Championship 2026",
+      "brackets_release_date": "2026-12-04",
+      "url": "https://ibjjf.com/events/3269/athletes-list-by-academy-teams",
       "date": ""
     },
     {
-      "id": "3366",
-      "name": "Atlanta Fall Kids International Open IBJJF Jiu-Jitsu Championship 2026",
-      "url": "https://ibjjf.com/events/3366/athletes-list-by-academy-teams",
+      "id": "3271",
+      "name": "Waco Kids International Open IBJJF Jiu-Jitsu Championship 2026",
+      "brackets_release_date": "2026-12-04",
+      "url": "https://ibjjf.com/events/3271/athletes-list-by-academy-teams",
       "date": ""
     }
   ],
-  "updated_at": "2026-11-15T23:48:15.245Z"
+  "updated_at": "2026-12-08T17:26:07.382406+00:00"
 }
