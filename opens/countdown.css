@@ -1,4 +1,5 @@
 .boston-match-time {
+  --match-secondary-font: .82em;
   display: inline-block;
   max-width: 100%;
   white-space: nowrap;
@@ -10,7 +11,7 @@
   width: 0;
   min-width: 100%;
   margin-top: 3px;
-  font-size: .82em;
+  font-size: var(--match-secondary-font, .82em);
   line-height: 1.15;
   font-weight: 400;
   color: #707570;
@@ -65,12 +66,13 @@
   width: max-content;
   max-width: 100%;
   margin-top: 2px;
-  padding: 2px 2px;
+  padding: 2px 4px;
   border-radius: 5px;
   background: #c8cac8;
   color: #303530;
-  font-size: .82em;
+  font-size: var(--match-secondary-font, .82em);
   letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
   font-weight: 400;
   white-space: normal;
@@ -80,12 +82,19 @@
   width: min(100%, 8ch);
   min-width: 0;
 }
-@media (max-width: 430px) {
-  #viewComps .boston-local-time { padding-inline: 1px; }
+@media (max-width: 350px) {
+  #viewComps .boston-local-time { padding-inline: 3px; }
 }
 
 /* Use the extra TIME clearance for longer local-time values on mobile. */
 @media (max-width: 680px) {
+  #viewComps .boston-match-time--dual {
+    width: calc(100% + 11px);
+    max-width: calc(100% + 11px);
+  }
+}
+
+@media (max-width: 350px) {
   #viewComps .boston-match-time--dual {
     width: calc(100% + 7px);
     max-width: calc(100% + 7px);

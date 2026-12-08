@@ -506,6 +506,14 @@
 @media (max-width: 680px) {
   #viewComps .boston-results-head > :nth-child(3),
   #viewComps .boston-match-card .boston-results-row > :nth-child(3) {
+    transform: translateX(-13px);
+  }
+}
+
+/* Preserve BRACKET clearance on the smallest phones. */
+@media (max-width: 350px) {
+  #viewComps .boston-results-head > :nth-child(3),
+  #viewComps .boston-match-card .boston-results-row > :nth-child(3) {
     transform: translateX(-9px);
   }
 }
