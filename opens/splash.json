@@ -1,5 +1,5 @@
 {
-  "active": true,
+  "active": false,
   "competition_ids": [
     "3364",
     "3365",
@@ -9,5 +9,5 @@
     "3271",
     "3409"
   ],
-  "updated_at": "2026-11-24T02:51:46.756Z"
+  "updated_at": "2026-12-08T17:19:37.685Z"
 }
