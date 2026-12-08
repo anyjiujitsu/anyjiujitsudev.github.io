@@ -48,10 +48,11 @@
 }
 
 /* Integrated COMPS: supplementary local-time pill only when clocks differ.
-   Keep existing grid geometry; wrap at word boundaries on narrow screens. */
+   Use the extra 5px of TIME/MAT clearance; wrap at word boundaries on narrow screens. */
 #viewComps .boston-match-time--dual {
   display: block;
-  max-width: calc(100% - 2px);
+  width: calc(100% + 3px);
+  max-width: calc(100% + 3px);
   white-space: normal;
   overflow-wrap: normal;
 }
