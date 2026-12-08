@@ -501,3 +501,11 @@
  .comps-splash-name { font-size:10px; }
  .comps-splash-entry { gap:5px; padding:8px 7px; }
 }
+
+/* Extra TIME clearance on mobile only; keep all other columns fixed. */
+@media (max-width: 680px) {
+  #viewComps .boston-results-head > :nth-child(3),
+  #viewComps .boston-match-card .boston-results-row > :nth-child(3) {
+    transform: translateX(-9px);
+  }
+}

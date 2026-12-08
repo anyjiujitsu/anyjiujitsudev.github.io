@@ -83,3 +83,11 @@
 @media (max-width: 430px) {
   #viewComps .boston-local-time { padding-inline: 1px; }
 }
+
+/* Use the extra TIME clearance for longer local-time values on mobile. */
+@media (max-width: 680px) {
+  #viewComps .boston-match-time--dual {
+    width: calc(100% + 7px);
+    max-width: calc(100% + 7px);
+  }
+}
