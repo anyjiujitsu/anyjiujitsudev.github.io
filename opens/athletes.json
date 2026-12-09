@@ -26,10 +26,14 @@
       "name": "Waco Kids International Open IBJJF Jiu-Jitsu Championship 2026",
       "brackets_release_date": "2026-12-04",
       "url": "https://ibjjf.com/events/3271/athletes-list-by-academy-teams",
-      "date": ""
+      "date": "",
+      "event_start_date": "2026-12-06",
+      "event_end_date": "2026-12-06",
+      "venue": "Extraco Event Center - Hall B & C",
+      "venue_city": "Waco"
     }
   ],
-  "updated_at": "2026-12-09T17:20:01.393211+00:00",
+  "updated_at": "2026-12-09T17:43:47.688436+00:00",
   "athletes": [
     {
       "competition_id": "3270",
@@ -556,18 +560,18 @@
     {
       "competition_id": "3270",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Mario Fernando Añez Calvo",
       "team": "10th Planet Jiu Jitsu",
       "bracket": "Purple / Adult / Male / Light",
-      "time": "12:40 PM",
+      "time": "04:57 PM",
       "mat": "1",
-      "day": "Wed",
+      "day": "Sun",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2912952",
       "time_type": "listed fight",
       "fight_number": "14",
-      "result": "",
-      "scheduled_at": "2026-12-09T18:40:00Z"
+      "result": "WIN",
+      "placement": 1
     },
     {
       "competition_id": "3270",
@@ -587,18 +591,17 @@
     {
       "competition_id": "3270",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Mario Fernando Añez Calvo",
       "team": "10th Planet Jiu Jitsu",
       "bracket": "Purple / Adult / Male / Light",
-      "time": "11:45 AM",
+      "time": "04:37 PM",
       "mat": "1",
-      "day": "Wed",
+      "day": "Sun",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2912952",
       "time_type": "listed fight",
       "fight_number": "8",
-      "result": "",
-      "scheduled_at": "2026-12-09T17:45:00Z"
+      "result": "WIN"
     },
     {
       "competition_id": "3270",
@@ -664,18 +667,17 @@
     {
       "competition_id": "3270",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Coda Sky Munson",
       "team": "10/50",
       "bracket": "Black / Adult / Male / Light",
-      "time": "12:22 PM",
+      "time": "03:52 PM",
       "mat": "1",
-      "day": "Wed",
+      "day": "Sun",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2912954",
       "time_type": "listed fight",
       "fight_number": "6",
-      "result": "",
-      "scheduled_at": "2026-12-09T18:22:00Z"
+      "result": "LOSS"
     },
     {
       "competition_id": "3270",
@@ -814,8 +816,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2912958",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -1094,8 +1095,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2912974",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -1378,8 +1378,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913031",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -1596,8 +1595,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913088",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -1674,8 +1672,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913097",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -1800,8 +1797,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913104",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -2068,8 +2064,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913175",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3270",
@@ -2158,12 +2153,12 @@
       "name": "Christopher Allen Easter",
       "team": "San Antonio Jiu-Jitsu Syndicate",
       "bracket": "Black / Master 5 / Male / Medium Heavy",
-      "time": "03:23 PM",
-      "mat": "4",
-      "day": "Sun",
+      "time": "",
+      "mat": "",
+      "day": "",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913302",
-      "time_type": "listed fight",
-      "fight_number": "2",
+      "time_type": "completed result without published time",
+      "fight_number": "",
       "result": "WIN",
       "placement": 1
     },
@@ -2174,12 +2169,12 @@
       "name": "Timothy Wayne Pearson",
       "team": "Team Jucão",
       "bracket": "Black / Master 5 / Male / Medium Heavy",
-      "time": "03:23 PM",
-      "mat": "4",
-      "day": "Sun",
+      "time": "",
+      "mat": "",
+      "day": "",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913302",
-      "time_type": "listed fight",
-      "fight_number": "2",
+      "time_type": "completed result without published time",
+      "fight_number": "",
       "result": "LOSS",
       "placement": 2
     },
@@ -3242,18 +3237,17 @@
     {
       "competition_id": "3270",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu No-Gi Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Mario Fernando Añez Calvo",
       "team": "10th Planet Jiu Jitsu",
       "bracket": "Purple / Adult / Male / Open Class",
-      "time": "01:00 PM",
+      "time": "05:43 PM",
       "mat": "2",
-      "day": "Wed",
+      "day": "Sun",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3270/categories/2913534",
       "time_type": "listed fight",
       "fight_number": "22",
-      "result": "",
-      "scheduled_at": "2026-12-09T19:00:00Z"
+      "result": "LOSS"
     },
     {
       "competition_id": "3270",
@@ -5033,18 +5027,17 @@
     {
       "competition_id": "3269",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Coda Sky Munson",
       "team": "10/50",
       "bracket": "Black / Adult / Male / Light",
-      "time": "11:12 AM",
+      "time": "10:41 AM",
       "mat": "1",
-      "day": "Wed",
+      "day": "Sat",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912189",
       "time_type": "listed fight",
       "fight_number": "8",
-      "result": "",
-      "scheduled_at": "2026-12-09T17:12:00Z"
+      "result": "LOSS"
     },
     {
       "competition_id": "3269",
@@ -6546,8 +6539,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912209",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3269",
@@ -6686,8 +6678,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912221",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3269",
@@ -9425,18 +9416,17 @@
     {
       "competition_id": "3269",
       "competition_name": "Waco International Open IBJJF Jiu-Jitsu Championship 2026",
-      "date": "12/09/2026",
+      "date": "",
       "name": "Brent Douglas Waldrum",
       "team": "413 Jiu-Jitsu School",
       "bracket": "Blue / Master 2 / Male / Medium Heavy",
-      "time": "11:35 AM",
+      "time": "01:58 PM",
       "mat": "4",
-      "day": "Wed",
+      "day": "Sat",
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912366",
       "time_type": "listed fight",
       "fight_number": "41",
-      "result": "",
-      "scheduled_at": "2026-12-09T17:35:00Z"
+      "result": "LOSS"
     },
     {
       "competition_id": "3269",
@@ -9513,8 +9503,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912368",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3269",
@@ -11314,8 +11303,7 @@
       "bracket_url": "https://www.bjjcompsystem.com/tournaments/3269/categories/2912454",
       "time_type": "completed result without published time",
       "fight_number": "",
-      "result": "BYE",
-      "placement": 1
+      "result": "BYE"
     },
     {
       "competition_id": "3269",
