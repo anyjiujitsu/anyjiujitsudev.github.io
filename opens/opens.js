@@ -525,7 +525,7 @@ function appendMatchTime(row, match, isFinished) {
     const localClock = document.createElement('span');
     localClock.textContent = dual.viewerClock;
     const localLabel = document.createElement('span');
-    localLabel.textContent = 'your time';
+    localLabel.textContent = 'local';
     if (dual.viewerDay) local.append(`${dual.viewerDay} `);
     local.append(localClock, ' ', localLabel);
     time.append(official, local);
