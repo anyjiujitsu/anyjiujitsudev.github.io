@@ -1,7 +1,7 @@
 /* Static ANY merch archive — no storefront integration. */
 .merch-page{min-height:100svh;background:var(--bg)}
 .merch-page .header{position:relative}
-.merch-rule{height:12px;background:var(--green);box-shadow:0 6px 14px rgba(0,0,0,.12)}
+.merch-rule .filters__inner::before{content:"";display:block;height:var(--pillH);flex:0 0 0}
 .merch-content{max-width:var(--maxW);margin:0 auto;padding:16px max(12px,var(--pagePad)) 56px}
 .merch-intro{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--beige);border-radius:var(--radius);padding:12px 14px;margin-bottom:12px}
 .merch-kicker{font-size:11px;letter-spacing:.12em;font-weight:800;color:var(--green);margin:0 0 4px}
@@ -25,18 +25,14 @@
 
 /* Square source photographs; retain enough color to identify each release. */
 .merch-page .header__countWrap::before,.merch-page .header__countWrap::after{content:none}
-.merch-page .header__logoCrop{height:auto;overflow:visible}
-.merch-page .header__logoImage{height:var(--anyLogoH);width:auto;transform:none;display:block}
-.merch-page .siteLogoRow{margin:0}
-.merch-page .siteHeaderInner--logo{padding-bottom:2px}
-.merch-page .siteHeaderInner--title{justify-content:flex-start;align-items:baseline;padding-top:0;padding-bottom:10px}
+.merch-page .siteHeaderInner--title{justify-content:flex-start}
 .merch-media{aspect-ratio:1;display:block;background:var(--row)}
 .merch-image{object-fit:cover;padding:0;filter:grayscale(12%);opacity:.93}
 .merch-stamp{top:54%;background:rgba(235,235,235,.96);border:1px solid rgba(35,76,49,.45);box-shadow:0 2px 6px rgba(0,0,0,.12)}
 .merch-body{gap:5px}
 .merch-price{margin:0;color:var(--text);font-weight:600}
 .merch-name{font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px;letter-spacing:.015em;font-weight:700;color:var(--green)}
-@media(max-width:430px){.merch-page .header__title{font-size:38px}.merch-page .header__logoImage{height:20px}.merch-page .header__countWrap .status{font-size:11px}.merch-name{font-size:12px}.merch-content{padding-inline:7px}}
+@media(max-width:430px){.merch-name{font-size:12px}.merch-content{padding-inline:7px}}
 
 /* Archived product details: local-only, no commerce actions. */
 .merch-card{position:relative}
@@ -59,7 +55,6 @@ body.merch-modal-open{overflow:hidden}
 .merch-size-label{font-size:11px;font-weight:800;letter-spacing:.1em;color:var(--green)}
 .merch-size{font:inherit;font-size:16px;min-width:0;width:100%;height:44px;padding:0 12px;border:1px solid rgba(35,76,49,.35);border-radius:var(--radiusPill);background:#f7f7f5;color:var(--text)}
 .merch-add{min-height:44px;width:100%;border:1px solid rgba(0,0,0,.1);border-radius:var(--radiusPill);background:#c9ccca;color:#666b67;letter-spacing:.08em;font-size:13px;font-weight:750;cursor:not-allowed;opacity:1}
-.merch-size-note{font-size:11px;line-height:1.35;color:var(--muted);margin:0}
 .merch-description{background:var(--beige);border-radius:var(--radius);padding:12px;display:grid;gap:10px;margin-top:3px}
 .merch-series{font-size:13px;font-weight:800;color:var(--green);margin:0}
 .merch-specs{font-size:12px;line-height:1.65;letter-spacing:.015em;font-weight:600}
