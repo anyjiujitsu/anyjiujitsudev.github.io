@@ -1,6 +1,10 @@
 /* Static ANY merch archive — no storefront integration. */
-.merch-page{min-height:100svh;background:var(--bg)}
-.merch-page .header{position:relative}
+/* Match the main site's frozen shell; only the collection scrolls. */
+html.merch-document,html.merch-document body{height:100%;overflow:hidden}
+.merch-page{height:100vh;height:100dvh;min-height:0;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+.merch-page > .header{position:relative;flex:0 0 auto}
+.merch-scroll{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;overflow-anchor:none}
+body.merch-modal-open .merch-scroll{overflow:hidden}
 .merch-rule .filters__inner::before{content:"";display:block;height:var(--pillH);flex:0 0 0}
 .merch-content{max-width:var(--maxW);margin:0 auto;padding:16px max(12px,var(--pagePad)) 56px}
 .merch-intro{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--beige);border-radius:var(--radius);padding:12px 14px;margin-bottom:12px}
