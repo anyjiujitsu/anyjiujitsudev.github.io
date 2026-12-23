@@ -1,6 +1,0 @@
-name = "anyjj-flyers-dev"
-main = "worker.js"
-compatibility_date = "2026-10-01"
-
-[vars]
-ALLOWED_ORIGIN = "https://anyjiujitsu.github.io"
