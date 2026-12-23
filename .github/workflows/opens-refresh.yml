@@ -30,8 +30,7 @@ on:
         type: boolean
         default: false
 
-  schedule:
-    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
+  # DEV is manual/on-demand by default. Enable the separate DEV Cloudflare scheduler for live tests.
 
 permissions:
   contents: write
