@@ -1,4 +1,4 @@
-import { initMatchesPreview } from './modules/matches.js?v=tracking-splash-1';
+import { initMatchesPreview } from './modules/matches.js?v=r2-live-20261223-1';
 // admin.js
 // purpose: admin panel bootstrap only; feature logic lives in modules/*
 

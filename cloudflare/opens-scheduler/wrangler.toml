@@ -1,0 +1,9 @@
+name = "anyjj-opens-scheduler-dev"
+main = "worker.js"
+compatibility_date = "2026-12-23"
+workers_dev = false
+
+# DEV is deliberately off by default. Change to ["4,9,14,19,24,29,34,39,44,49,54,59 * * * *"]
+# only for live testing, then restore to [] to stop the scheduler.
+[triggers]
+crons = []

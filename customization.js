@@ -9,7 +9,7 @@ export const CUSTOMIZATION = Object.freeze({
   siteHeaderName: "ANY N.E. GRAPPLING (DEV)",
 
   // GITHUB LINK: GitHub icon destination
-  githubLink: "https://github.com/anyjiujitsu/anyjiujitsu.github.io",
+  githubLink: "https://github.com/anyjiujitsu/anyjiujitsudev.github.io",
 
   // CONTACT LINK: message icon destination
   contactLink: "https://ig.me/m/any.jiujitsu",
