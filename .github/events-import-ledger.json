@@ -1,5 +1,41 @@
 {
-  "schema": 1,
+  "entries": {
+    "0dc4fbfb06dcd0ee6a0844a86bf8b16f8a5ea8156d921441d759975e76604d6b": {
+      "disposition": "published",
+      "row_sha256": "70b52b4da9f9672444562e48cb997b5f74680903d0bce66ede8a76d9787012e5",
+      "source_occurrence_sha256": "6ee2fc4a612da068dbc46c3f8660d064934a2a06639903f986386f907a2f5618"
+    },
+    "125d026cc4af1d2630c4712c7f949305f05475753dc007dc502a4e1975edafa9": {
+      "disposition": "duplicate",
+      "row_sha256": "0465a0fb6adca7d049557ec798bb6cc22f63ff36b740850ffe4b3910711423da",
+      "source_occurrence_sha256": "7af9416cf9d7b943da841d2f7dcdfb62d242fb5555a0a8b9ac2d13e471cf2ca5"
+    },
+    "39c61812d2e4cd26a45a28c6db4873c3a818caa56d359dfa2833fd517ac5c237": {
+      "disposition": "published",
+      "row_sha256": "029f2c6ee13361df75777c41a5317f89044e7c213eb34ceb48dd774126189cf6",
+      "source_occurrence_sha256": "6162431d168bec0e1850e7285298e0773be9a2291834baeb7954351ab5fcb890"
+    },
+    "46a0085a390f82c94cb8eae398be4f1acb96b1995242da0fcd9237fd47a17acb": {
+      "disposition": "published",
+      "row_sha256": "4db44c1d33c83b584f18f9ac635bad0330b9f1c24bd73e2aa2ea5b0cdc848005",
+      "source_occurrence_sha256": "55f6a0c01a28ecf422b2eecb8ddcd0914c918b3491ee7547fb08cb6dae2d99a0"
+    },
+    "8d4eefe3b7a41683386782903d541ef73956673ed1772d88acab64fb45e8aa05": {
+      "disposition": "duplicate",
+      "row_sha256": "f2f0464b4863b193fb9296c20aed539730d7e50235db70a3f5524ae9884d29dc",
+      "source_occurrence_sha256": "b60c89d5262daa222a9fad6951a1c24e492c7bc28c14856d7b7a5ecdfe863cb9"
+    },
+    "c11f0659fdc3ebdfa4f29bcc17372ed6dd787fa3222a264967b950946380f81a": {
+      "disposition": "published",
+      "row_sha256": "2c8674e8d6a3bcf2a317e18d540ccc8317d060caf1f705455d5243211ae813c0",
+      "source_occurrence_sha256": "6536ff8b7f19a3a2343201142ef5c4e2e5b0848a3670f09361dfadbcae0372b1"
+    },
+    "e9501e0c458c09dfedfee461af537a1bc1a2ffea0af17f7ca68865b5c04b925f": {
+      "disposition": "published",
+      "row_sha256": "4e703349b0c63fd24d04cd3e3c1627541b2cb8e460ab86d583a5381ba41c4c01",
+      "source_occurrence_sha256": "0ef501b70b6b4104c20fdc5cf05ff5194aa556d32aa3e36366163b0db29b291e"
+    }
+  },
   "environment": "dev",
-  "entries": {}
+  "schema": 1
 }
