@@ -1,0 +1,63 @@
+name: OPENS scraper benchmark (DEV only)
+run-name: OPENS benchmark ${{ inputs.profile }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Run one profile only; start with legacy-3, then parallel-3, parallel-4, parallel-5'
+        required: true
+        type: choice
+        default: legacy-3
+        options:
+          - legacy-3
+          - parallel-3
+          - parallel-4
+          - parallel-5
+      source:
+        description: 'Use saved Git Waco data, or the current paused DEV live snapshot (same selection for every profile)'
+        required: true
+        type: choice
+        default: saved-git
+        options:
+          - saved-git
+          - paused-dev-live
+
+permissions:
+  contents: read
+
+# Never overlap with another OPENS match refresh or benchmark in this repo.
+concurrency:
+  group: opens-refresh
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  benchmark:
+    if: github.repository == 'anyjiujitsu/anyjiujitsudev.github.io'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install scraper dependencies
+        run: python -m pip install requests beautifulsoup4 timezonefinder==8.2.4
+      - name: Verify offline scraper behavior
+        run: python -m unittest discover -s tests -p test_scraper_workers.py -v
+      - name: Benchmark saved DEV competition snapshot (read-only)
+        env:
+          BENCHMARK_PROFILE: ${{ inputs.profile }}
+          BENCHMARK_SOURCE: ${{ inputs.source }}
+        run: python opens/benchmark_scraper.py --profile "$BENCHMARK_PROFILE" --source "$BENCHMARK_SOURCE" --output benchmark-artifact
+      - name: Upload benchmark metrics and output (not live data)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opens-benchmark-${{ inputs.profile }}-${{ github.run_id }}
+          path: benchmark-artifact/
+          retention-days: 7
+          if-no-files-found: warn

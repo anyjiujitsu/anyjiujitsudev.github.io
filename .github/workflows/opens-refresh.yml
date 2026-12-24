@@ -63,6 +63,8 @@ jobs:
 
       - name: Run OPENS pipeline
         env:
+          OPENS_FETCH_WORKERS: ${{ vars.OPENS_FETCH_WORKERS || '3' }}
+          OPENS_PARALLEL_BRACKETS: ${{ vars.OPENS_PARALLEL_BRACKETS || 'true' }}
           OPENS_MODE: ${{ inputs.mode || 'refresh' }}
           OPENS_REQUEST_ID: ${{ inputs.request_id || '' }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
