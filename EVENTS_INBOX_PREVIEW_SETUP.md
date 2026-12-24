@@ -1,9 +1,10 @@
 # ANY DEV — approved Muse inbox, read-only Python preview
 
-Phase 2, after authenticated Muse delivery and duplicate receipt tests.
-This package adds four files to DEV, including one hidden .github workflow.
-It does not modify the website, directory.csv, events.csv, the existing
-Cloudflare intake, COMPS, any scheduler, or any existing workflow.
+Phase 2 refinement, after successful delivery of the complete approved queue.
+The original setup added four files. This refinement replaces only three:
+the reader, its unit tests and this guide. Keep the installed GitHub Actions
+workflow unchanged. It does not modify the website, directory.csv, events.csv,
+the existing Cloudflare intake, COMPS, any scheduler, or any workflow.
 Do not upload it to PROD.
 
 ## 1. GitHub DEV files
@@ -15,7 +16,9 @@ Merge at repository root, preserving folders:
 - .github/workflows/events-inbox-preview.yml
 - EVENTS_INBOX_PREVIEW_SETUP.md
 
-No existing files need deletion or replacement. The upload commit may cause
+For the refinement, replace inspect_inbox.py, test_events_intake.py and
+this guide only. The previous workflow already exists; no new credentials
+or Cloudflare changes are needed. No files need deletion. The upload commit may cause
 the normal one-time GitHub Pages deployment; the preview workflow itself
 cannot write to Git or initiate that deployment.
 
@@ -69,10 +72,14 @@ test/approved/v2/; approved source reads only approved/v2/ when explicitly
 selected. It will not consume test deliveries into any actual publication.
 
 In the completed run expand "Read DEV inbox and preview normalized rows".
-Expect batch_count=1, received_approved_events=1,
-unique_candidate_ids=1 if one object is still present. A historical event
-can legitimately be held; that is a successful read/validation, not a
-failed workflow. This run never commits or updates anything.
+For the three stored test deliveries, expect 3 batches, 16 received approved
+occurrences, 11 unique IDs, 5 repeated occurrences, 11 directory matches,
+1 resolved schedule correction and no rejected batches. On December 24,
+using the saved DEV CSV baseline, expect 8 ready, 2 duplicates and
+1 historical event held. Results depend on the live CSV and the date of
+the preview. A historical event can legitimately be held; that is a
+successful read/validation, not a failed workflow. This run never commits
+or updates anything.
 
 For details, download the run artifact events-inbox-preview-<run_id> and
 open any-events-preview.json. It reports normalized CSV-column previews,
@@ -88,17 +95,21 @@ or commit the preview artifact. It expires after seven days.
   count and approval flag. Reject malformed batches, including mixed
   approval states. Report rejected batches without raw content.
 - Use exact Instagram handle + compatible location first, and exact
-  gym-name + city + state fallback. No fuzzy match or invented town.
-  Conflicting host names / areas and shared ambiguous handles are held
-  for data-quality investigation, not sent to another approval queue.
+  gym-name + city + state fallback. An otherwise identical host name
+  with optional BJJ sport descriptors may match only when exact handle,
+  explicit city and state all agree; no fuzzy name matching. Missing or
+  explicitly unknown location can be filled from a unique handle and
+  matching host. Conflicting hosts / areas and shared ambiguous handles
+  remain held for data-quality investigation, not another approval queue.
 - Categories match the current DEV admin selector. Date must be a single
   explicit full-year date with no contradictory weekday; unsupported
   or relative date forms and known ranges are held. Calculate DAY and DATE.
   Copy matched directory name and city/state, with validated coordinates.
-- Keep the approved event title, append the explicitly extracted start
-  time to open-mat titles when absent (consistent with existing CSV).
-  If title and date-text start times differ, hold. Do not try to infer
-  prices, registration links or other unavailable fields; keep blanks.
+- Preserve the final approved event title verbatim. Never append a time
+  or rewrite manual edits. Parse explicit time ranges using the start,
+  not the end (e.g. 5:00–7:00 PM starts at 5 PM). Ambiguous ranges and
+  conflicts with stated title times are held. Do not infer prices,
+  registration links or other unavailable fields; keep blanks.
 - Hold past events using the current Eastern calendar date, restricted
   access notices, uncertain hosts, missing essential fields and unsafe
   spreadsheet-leading characters.
@@ -107,8 +118,19 @@ or commit the preview artifact. It expires after seven days.
   advertising the same normalized event produce one proposed row.
   Different title at the same venue/date/category is conservatively held.
   True multiple sessions may need additional event-specific rules later.
-- Group identical candidate IDs across batches. Hold materially conflicting
-  revisions until correction/retraction rules are agreed.
+- Group identical candidate IDs across batches. Resolve a narrow schedule
+  correction only if a later server-dated receipt has the same approval
+  timestamp and material fields except date text, and its valid individual
+  date/start uniquely matches the title time in the older multi-session
+  schedule. If the earlier schedule has two matching start times, or a
+  genuine name/location/date change or invalid newer schedule, hold the
+  conflicting versions. No unrestricted latest-wins or automatic edits
+  to already published events. The result is independent of R2 listing
+  order. Distinct stable IDs and dates from a flyer remain separate.
+- Muse must keep candidate IDs stable once assigned, including when names
+  are manually edited. The current split-event samples include name/date
+  text in IDs; confirm these are persisted identities rather than rebuilt
+  on every export before enabling publication.
 
 This is not a persistent processed ledger. Every manual run evaluates
 current R2 objects against the current repository CSVs. It scans at most
@@ -116,21 +138,24 @@ current R2 objects against the current repository CSVs. It scans at most
 publishing must add durable processing decisions, race-safe Git writes,
 and safe exception handling. No data is modified by this package.
 
-## 6. First real test expectations
+## 6. Refinement validation
 
-The screenshot of the existing DEV test event shows a Giannetti Martial
-Arts holiday open mat, with event date December 23, 2026. If that is the
-actual complete event date, today's December 24 preview should match
-the gym and hold the historical event. A discrepancy between a title
-and date-text time may add a second hold reason. We will inspect the
-actual report rather than assume the unseen full object contents.
+31 synthetic unit tests pass, including name variants, time ranges, stable
+title preservation, distinct same-flyer dates, ambiguity safeguards and
+order-independent schedule correction. Replayed the three actual DEV test
+deliveries locally against the saved DEV baseline (443 directory rows,
+791 event rows), and verified all six permutations of delivery order.
+All 11 candidates matched directory entries. At the December 24 date
+boundary the results were 8 ready, 2 duplicates, 1 historical hold;
+the old multi-session schedule is resolved once.
 
-Offline tests used synthetic events, plus a separate local check against
-a saved DEV baseline (443 directory rows, 791 event rows). The workflow
-will load the latest DEV checkout rather than that saved snapshot.
-Actual R2 connectivity and normalization of the real test record remain
-to be verified after credentials are configured.
+This is still strictly read-only. Ready means eligible for preview on
+the specified Eastern calendar date, not a published event or a guarantee
+that today's session has not already ended. The current check is date-only.
+No test data is promoted to the real approved inbox. No CSV writes or
+scheduled jobs are part of this package. Keep Muse recurring delivery off.
 
-Leave Muse recurring delivery off; no test data should be promoted to
-production. Confirm credential rotation if prior screenshots exposed
-tokens. Unlock future work only after the actual preview is verified.
+Run the existing DEV preview workflow against the test source to verify
+the live R2/CSV combination. Do not use PROD. Before publishing, confirm
+persisted split IDs, credential rotations if applicable, publication
+idempotency, and a real DEV delivery separate from test records.

@@ -18,9 +18,9 @@ def event(n="One",**changes):
     e.update(changes)
     return e
 
-def record(events, n="a", mode="test"):
+def record(events, n="a", mode="test", received_at=None):
     id=n*64
-    return p.PREFIXES[mode]+id+".json", {"inbox_schema_version":2,"environment":"dev","mode":mode,"delivery_id":id,
+    return p.PREFIXES[mode]+id+".json", {"inbox_schema_version":2,"environment":"dev","mode":mode,"delivery_id":id,"received_at":received_at,
        "payload":{"schema_version":"2.0","source":p.SOURCE,"counts":{"approved":len(events)},"events":events}}
 
 def inspect(events, existing=(), gyms=None):
@@ -120,7 +120,100 @@ class TestInbox(unittest.TestCase):
         r=inspect([event(event_date_text="Fri 2026-12-25, 5 PM")])
         self.assertIn("conflicting_start_times",r["hold_reasons"])
         r=inspect([event(event_name="Holiday Open Mat")])
-        self.assertEqual(r["results"][0]["normalized_preview"]["FOR"],"Holiday Open Mat: 9:00AM")
+        self.assertEqual(r["results"][0]["normalized_preview"]["FOR"],"Holiday Open Mat")
+
+    def test_preserve_title_verbatim(self):
+        name="Holiday Open Mat:  9AM"
+        r=inspect([event(event_name=name)])
+        self.assertEqual(r["results"][0]["normalized_preview"]["FOR"],name)
+        self.assertEqual(r["counts"]["ready"],1)
+
+    def test_time_range_parses_start_not_end(self):
+        for value in ("5:00–7:00 PM","5:00-7:00 PM","5 PM to 7 PM","5pm–7pm"):
+            with self.subTest(value=value):
+                r=inspect([event(event_name="Holiday Open Mat: 5:00PM",event_date_text="Fri 2026-12-25, "+value)])
+                self.assertEqual(r["counts"]["ready"],1)
+        r=inspect([event(event_date_text="Fri 2026-12-25, 5:00–7:00 PM")])
+        self.assertIn("conflicting_start_times",r["hold_reasons"])
+
+    def test_ambiguous_clock_ranges_stay_held(self):
+        for value in ("11–1 PM","9 AM; 5 PM"):
+            with self.subTest(value=value):
+                r=inspect([event(event_date_text="Fri 2026-12-25, "+value)])
+                self.assertIn("ambiguous_start_time",r["hold_reasons"])
+        self.assertEqual(p.start_times("11 AM–1 PM"), ([(11,0,"AM")],False))
+
+    def test_verified_name_variant_requires_location(self):
+        g=gym(name="Example Academy")
+        r=inspect([event(host_name="Example Jiu-Jitsu Academy")],gyms=[g])
+        self.assertEqual(r["results"][0]["directory_match"],"instagram_handle_name_variant")
+        self.assertEqual(r["results"][0]["normalized_preview"]["WHERE"],"Example Academy")
+        self.assertEqual(r["counts"]["ready"],1)
+        for changes in (dict(city=None),dict(state=None),dict(city="Boston")):
+            r=inspect([event(host_name="Example Jiu-Jitsu Academy",**changes)],gyms=[g])
+            self.assertEqual(r["counts"]["held"],1)
+        r=inspect([event(host_name="Other Jiu-Jitsu Academy")],gyms=[g])
+        self.assertEqual(r["counts"]["held"],1)
+
+    def test_unknown_location_can_be_enriched_by_exact_handle(self):
+        r=inspect([event(city="Unknown",state="Unknown")])
+        self.assertEqual(r["counts"]["ready"],1)
+        self.assertEqual(r["results"][0]["normalized_preview"]["CITY"],"Whitman")
+
+    def test_same_flyer_identical_titles_different_dates(self):
+        a=event(event_date_text="Fri 2026-12-25, 9 AM")
+        b=dict(a,event_date_text="Sat 2026-12-26, 9 AM")
+        a["candidate_id"] += "|occurrence-1"
+        b["candidate_id"] += "|occurrence-2"
+        r=inspect([a,b])
+        self.assertEqual(r["unique_candidate_ids"],2)
+        self.assertEqual(r["counts"],{"ready":2,"duplicate":0,"held":0})
+
+    def schedule_pair(self):
+        a=event(event_date_text="Thu 2026-12-24, 5:00-7:00 PM; Fri 2026-12-25, 9:00-11:00 AM",
+                approved_at="2026-12-23T10:00:00Z")
+        b=dict(a,event_date_text="Fri 2026-12-25, 9:00 AM")
+        return a,b
+
+    def test_valid_later_schedule_resolution_is_order_independent(self):
+        a,b=self.schedule_pair()
+        older=record([a],"f",received_at="2026-12-24T14:00:00Z")
+        newer=record([b],"a",received_at="2026-12-24T15:00:00Z")
+        for records in ([older,newer],[newer,older]):
+            r=p.inspect_records(records,[gym()],[],TODAY,"test")
+            self.assertEqual(r["counts"]["ready"],1)
+            self.assertEqual(r["resolved_schedule_corrections"],1)
+            self.assertEqual(r["results"][0]["normalized_preview"]["DATE"],"12/25/2026")
+
+    def test_multiple_matching_old_dates_cannot_be_corrected_by_guess(self):
+        a,b=self.schedule_pair()
+        a["event_date_text"]="Thu 2026-12-24, 9 AM; Fri 2026-12-25, 9 AM"
+        r=p.inspect_records([record([a],"a",received_at="2026-12-24T14:00:00Z"),
+                             record([b],"b",received_at="2026-12-24T15:00:00Z")],[gym()],[],TODAY,"test")
+        self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
+
+    def test_unrelated_revision_or_later_invalid_schedule_stays_held(self):
+        a,b=self.schedule_pair()
+        for newer in (dict(b,event_name="Changed name"),dict(b,approved_at="2026-12-24T10:00:00Z"),
+                      dict(b,event_date_text="Sat 2026-12-26, 9 AM"),a):
+            older=b if newer is a else a
+            r=p.inspect_records([record([older],"a",received_at="2026-12-24T14:00:00Z"),
+                                 record([newer],"b",received_at="2026-12-24T15:00:00Z")],[gym()],[],TODAY,"test")
+            self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
+            self.assertEqual(r["resolved_schedule_corrections"],0)
+
+    def test_two_conflicting_valid_dates_stay_held(self):
+        a=event(approved_at="2026-12-23T10:00:00Z")
+        b=dict(a,event_date_text="Sat 2026-12-26, 9 AM")
+        r=p.inspect_records([record([a],"a",received_at="2026-12-24T14:00:00Z"),
+                             record([b],"b",received_at="2026-12-24T15:00:00Z")],[gym()],[],TODAY,"test")
+        self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
+
+    def test_same_receipt_timestamp_conflict_is_held(self):
+        a,b=self.schedule_pair()
+        r=p.inspect_records([record([a],"a",received_at="2026-12-24T14:00:00Z"),
+                             record([b],"b",received_at="2026-12-24T14:00:00Z")],[gym()],[],TODAY,"test")
+        self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
 
     def test_restricted_or_unsafe_values_held(self):
         r=inspect([event(open_to_all="No",event_name="=HYPERLINK(1)")])

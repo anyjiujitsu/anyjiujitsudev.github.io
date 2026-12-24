@@ -34,6 +34,11 @@ US_DATE = re.compile(r"(?<![\d/])\d{1,2}/\d{1,2}/\d{4}(?![\d/])")
 MONTHS = re.compile(r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,\s*|\s+)(\d{4})\b",re.I)
 WEEKDAYS = re.compile(r"\b(Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\b",re.I)
 TIME = re.compile(r"(?<!\d)(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])\.?m\.?(?![a-z])",re.I)
+# A shared trailing AM/PM applies to a same-half-day time range.
+TIME_RANGE = re.compile(
+    r"(?<![\d:-])(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap]\.?m\.?)?"
+    r"\s*(?:[-–—]|\bto\b)\s*(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap]\.?m\.?)(?![a-z])",
+    re.I)
 TEXT_FIELDS = ["category", "event_name", "host_name", "instagram_handle", "city", "state",
                "event_date_text", "open_to_all", "source_url"]
 MAX_OBJECT_BYTES = 8 * 1024 * 1024
@@ -59,6 +64,25 @@ def time_values(value):
     return [(int(a), int(b or "0"), c.upper() + "M") for a,b,c in TIME.findall(text(value))]
 
 
+def start_times(value):
+    """Return the start of each explicitly stated session, not its end time."""
+    raw = text(value)
+    found = []
+    uncertain = False
+    for m in TIME_RANGE.finditer(raw):
+        h, mi, mer, end_h, end_mi, end_mer = m.groups()
+        h, mi, end_h, end_mi = int(h), int(mi or 0), int(end_h), int(end_mi or 0)
+        if not mer and (h % 12, mi) >= (end_h % 12, end_mi):
+            # Without a start meridiem, a range crossing noon/midnight
+            # is ambiguous. Don't silently assign the end's meridiem.
+            uncertain = True
+        found.append((m.start(), (h, mi, (mer or end_mer)[0].upper()+"M")))
+    remainder = TIME_RANGE.sub(lambda m: " " * len(m.group()), raw)
+    for m in TIME.finditer(remainder):
+        found.append((m.start(), (int(m[1]), int(m[2] or 0), m[3].upper()+"M")))
+    return [t for _, t in sorted(found)], uncertain
+
+
 def title_key(value):
     value = TIME.sub(lambda m:f"{int(m[1])}:{m[2] or '00'}{m[3].upper()}M", text(value))
     return key(value)
@@ -74,7 +98,7 @@ def state(value):
 
 
 def safe_field(value):
-    return bool(value) and len(value) <= 512 and not value.startswith(("=", "+", "-", "@")) and not any(ord(c) < 32 for c in value)
+    return bool(value.strip()) and len(value) <= 512 and not value.lstrip().startswith(("=", "+", "-", "@")) and not any(ord(c) < 32 for c in value)
 
 
 def mdy(d):
@@ -125,10 +149,28 @@ def read_csv(path, required):
     return rows
 
 
+def location_text(value):
+    value = text(value)
+    return "" if key(value) in {"unknown", "not stated", "n a"} else value
+
+
+def gym_name_variant(value):
+    """Ignore only optional BJJ sport descriptors; keep distinctive words."""
+    value = key(value)
+    value = re.sub(r"\b(?:brazilian jiu jitsu|jiu jitsu|jiujitsu|bjj)\b", "", value)
+    return " ".join(value.split())
+
+
+def compatible_host(host, directory_name):
+    a, b = gym_name_variant(host), gym_name_variant(directory_name)
+    generic = {"academy", "gym", "club", "team", "training", "center", "centre", "school"}
+    return bool(a and a == b and set(a.split()) - generic)
+
+
 def select_gym(event, gyms):
-    """Exact IG first. Exact named gym + location as fallback. Never fuzzy fill."""
+    """Exact IG first; narrowly allow a sport-name variant with explicit location."""
     ig, host = handle(event.get("instagram_handle")), key(event.get("host_name"))
-    city, raw_state = key(event.get("city")), text(event.get("state"))
+    city, raw_state = key(location_text(event.get("city"))), location_text(event.get("state"))
     region = state(raw_state)
     if raw_state and not region:
         return None, None, "state_outside_region_or_unknown"
@@ -143,7 +185,9 @@ def select_gym(event, gyms):
             return None, None, "ambiguous_directory_handle"
         # A recognized publishing account may advertise another host's event.
         if host and host != key(matches[0]["NAME"]):
-            return None, None, "host_name_differs_from_directory"
+            if not (city and region and compatible_host(host, matches[0]["NAME"])):
+                return None, None, "host_name_differs_from_directory"
+            return matches[0], "instagram_handle_name_variant", None
         return matches[0], "instagram_handle", None
     if not (host and city and region):
         return None, None, "no_exact_directory_match"
@@ -168,7 +212,7 @@ def normalize(event, gyms, today):
     category = next((c for c in CATEGORIES if key(c) == key(event.get("category"))), "")
     if not category:
         reasons.append("unknown_category")
-    name = text(event.get("event_name"))
+    name = event.get("event_name") if isinstance(event.get("event_name"), str) else ""
     if not safe_field(name):
         reasons.append("missing_or_unsafe_event_name")
     d, issue = parse_event_date(event.get("event_date_text"))
@@ -183,14 +227,12 @@ def normalize(event, gyms, today):
     if approved_access in {"no", "members only", "not open to all", "private", "invitation only"}:
         reasons.append("restricted_access")
     name_times = time_values(name)
-    date_times = time_values(event.get("event_date_text"))
-    if name_times and date_times and name_times[0] != date_times[0]:
+    date_times, uncertain_time = start_times(event.get("event_date_text"))
+    if uncertain_time or len(date_times) > 1:
+        reasons.append("ambiguous_start_time")
+    elif name_times and date_times and name_times[0] != date_times[0]:
         reasons.append("conflicting_start_times")
-    if category == "Open Mat" and not name_times and date_times:
-        h,m,ap = date_times[0]
-        name += f": {h}:{m:02d}{ap}"
-    if not safe_field(name) and "missing_or_unsafe_event_name" not in reasons:
-        reasons.append("missing_or_unsafe_event_name")
+    # Muse's final approved title is authoritative. Never append or rewrite it.
     row = None
     if category and d and gym and safe_field(name):
         venue, city, region = text(gym["NAME"]), text(gym["CITY"]), state(gym["STATE"])
@@ -242,6 +284,72 @@ def validate_batch(record, object_key, mode):
     return events
 
 
+def timestamp(value):
+    try:
+        parsed = datetime.fromisoformat(text(value).replace("Z", "+00:00"))
+        return parsed if parsed.utcoffset() is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def material_key(event, ignore_date=False):
+    return tuple(
+        (event.get(f) or "") if f == "event_name" else
+        text(event.get(f)) if f in {"source_url", "event_date_text"} else
+        key(event.get(f))
+        for f in TEXT_FIELDS if not (ignore_date and f == "event_date_text")
+    )
+
+
+def older_schedule_confirms(old, new):
+    """Accept a corrected single occurrence only if the older full schedule
+    uniquely corroborates the approved title's start time and corrected date."""
+    old_text = old.get("event_date_text")
+    new_date, new_issue = parse_event_date(new.get("event_date_text"))
+    _, old_issue = parse_event_date(old_text)
+    name_times = time_values(new.get("event_name"))
+    new_times, new_uncertain = start_times(new.get("event_date_text"))
+    if old_issue != "multiple_or_range_dates" or new_issue or new_uncertain or len(name_times) != 1 or new_times != name_times:
+        return False
+    matches = []
+    for segment in re.split(r"[;\n]+", text(old_text)):
+        if not segment.strip():
+            continue
+        d, issue = parse_event_date(segment)
+        times, uncertain = start_times(segment)
+        if issue or uncertain or len(times) != 1:
+            return False
+        if times == name_times:
+            matches.append(d)
+    return matches == [new_date]
+
+
+def resolve_versions(occurrences):
+    """Use receipt chronology, not object-key order; do not implement
+    unrestricted latest-wins. Conflicting valid records remain held."""
+    materials = {material_key(e) for e, _ in occurrences}
+    if len(materials) == 1:
+        return occurrences[0][0], False, False
+    if any(t is None for _, t in occurrences):
+        return occurrences[0][0], True, False
+    latest = max(t for _, t in occurrences)
+    latest_items = [e for e, t in occurrences if t == latest]
+    if len({material_key(e) for e in latest_items}) != 1:
+        return latest_items[0], True, False
+    new = latest_items[0]
+    approval = timestamp(new.get("approved_at"))
+    if approval is None:
+        return new, True, False
+    for old, t in occurrences:
+        if material_key(old) == material_key(new):
+            continue
+        if (t >= latest or timestamp(old.get("approved_at")) != approval
+                or material_key(old, ignore_date=True) != material_key(new, ignore_date=True)
+                or not older_schedule_confirms(old, new)):
+            return new, True, False
+    return new, False, True
+
+
 def inspect_records(records, gyms, existing, today, mode):
     by_id=defaultdict(list)
     rejected=[]
@@ -258,7 +366,7 @@ def inspect_records(records, gyms, existing, today, mode):
         if total_received>MAX_EVENTS:
             raise ValueError("Too many events for one preview; reduce scope.")
         for e in approved:
-            by_id[e["candidate_id"]].append(e)
+            by_id[e["candidate_id"]].append((e,timestamp(record.get("received_at"))))
     exact_existing=set()
     venue_existing=set()
     for r in existing:
@@ -268,14 +376,13 @@ def inspect_records(records, gyms, existing, today, mode):
     results=[]
     eligible=defaultdict(list)
     for cid, occurrences in sorted(by_id.items()):
-        # Metadata-only changes do not turn repeated IDs into new events.
-        material = {tuple(key(e.get(f)) if f not in {"source_url","event_date_text"} else text(e.get(f)) for f in TEXT_FIELDS) for e in occurrences}
-        e=occurrences[0]
+        e,conflict,corrected=resolve_versions(occurrences)
         row,match,reasons=normalize(e,gyms,today)
-        if len(material)>1:
+        if conflict:
             reasons.append("conflicting_versions_same_id")
         item={"candidate_sha256":digest(cid),"occurrences":len(occurrences),
-              "directory_match":match,"status":"held","reasons":reasons,"normalized_preview":row}
+              "directory_match":match,"status":"held","reasons":reasons,
+              "corrected_schedule":corrected,"normalized_preview":row}
         results.append(item)
         if row and not reasons:
             if row_key(row) in exact_existing:
@@ -304,6 +411,7 @@ def inspect_records(records, gyms, existing, today, mode):
         "received_approved_events":total_received,"unique_candidate_ids":len(by_id),
         "repeated_candidate_occurrences":total_received-len(by_id),
         "directory_matches":sum(bool(r["directory_match"]) for r in results),
+        "resolved_schedule_corrections":sum(r["corrected_schedule"] for r in results),
         "counts":{k:statuses[k] for k in ("ready","duplicate","held")},
         "hold_reasons":dict(Counter(reason for r in results if r["status"]=="held" for reason in r["reasons"])),
         "events_csv_modified":False, "results":results
