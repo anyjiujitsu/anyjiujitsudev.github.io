@@ -11,7 +11,7 @@ import re
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin
@@ -23,7 +23,10 @@ from match_timing import enrich_competitions, scheduled_at
 
 ROOT = Path(__file__).resolve().parent
 # Concurrent downloads are bounded to avoid overwhelming upstream providers.
-WORKERS = max(1, min(3, int(os.environ.get('OPENS_FETCH_WORKERS', '3'))))
+WORKERS = max(1, min(5, int(os.environ.get('OPENS_FETCH_WORKERS', '3'))))
+# Benchmark may disable only the new normal-path prefetch to reproduce the old
+# three-worker scraper. The existing discovery/fallback pools remain bounded.
+PARALLEL_BRACKETS = os.environ.get('OPENS_PARALLEL_BRACKETS', 'true').lower() in ('1', 'true', 'yes')
 REQUEST_SPACING = 0.35  # Minimum spacing between starts across all workers.
 _tls = threading.local()
 _cache = {}
@@ -32,7 +35,20 @@ _cache_inflight = {}
 _start_lock = threading.Lock()
 _next_start = 0.0
 _stats_lock = threading.Lock()
-_stats = {'network_requests': 0, 'cache_hits': 0, 'fetch_seconds': 0.0}
+_stats = {
+    'network_requests': 0, 'successful_requests': 0, 'failed_requests': 0,
+    'cache_hits': 0, 'fetch_seconds': 0.0, 'http_statuses': {},
+    'request_errors': {}, 'missing_division_links': 0,
+    'unavailable_normal_brackets': 0, 'unavailable_discovery_brackets': 0,
+    'unavailable_fallback_brackets': 0, 'normal_brackets_without_fights': 0,
+    'fallback_brackets_without_identity': 0, 'normal_bracket_jobs': 0,
+    'fallback_bracket_jobs': 0,
+}
+
+
+def _increment_stat(name, amount=1):
+    with _stats_lock:
+        _stats[name] += amount
 
 
 def _session():
@@ -54,23 +70,42 @@ def _fetch_html(url):
             time.sleep(delay)
         _next_start = time.monotonic() + REQUEST_SPACING
     start = time.monotonic()
-    response = _session().get(url, timeout=30)
-    response.raise_for_status()
-    if not response.text.strip():
-        raise ValueError('Empty upstream page')
-    with _stats_lock:
-        _stats['network_requests'] += 1
-        _stats['fetch_seconds'] += time.monotonic() - start
-    return response.text
+    _increment_stat('network_requests')
+    try:
+        response = _session().get(url, timeout=30)
+        with _stats_lock:
+            code = str(response.status_code)
+            _stats['http_statuses'][code] = _stats['http_statuses'].get(code, 0) + 1
+        response.raise_for_status()
+        if not response.text.strip():
+            raise ValueError('Empty upstream page')
+        _increment_stat('successful_requests')
+        return response.text
+    except (requests.RequestException, ValueError) as exc:
+        with _stats_lock:
+            _stats['failed_requests'] += 1
+            name = type(exc).__name__
+            _stats['request_errors'][name] = _stats['request_errors'].get(name, 0) + 1
+        raise
+    finally:
+        _increment_stat('fetch_seconds', time.monotonic() - start)
 
 
 def timing_report(start):
     with _stats_lock:
         stats = dict(_stats)
-    print(f"  Fetch metrics: {stats['network_requests']} HTTP requests, "
-          f"{stats['cache_hits']} cache hits, "
-          f"{stats['fetch_seconds']:.1f}s aggregate HTTP time, "
-          f"{time.monotonic() - start:.1f}s elapsed, {WORKERS} workers", flush=True)
+    stats.update(elapsed_seconds=round(time.monotonic() - start, 3),
+                 workers=WORKERS, parallel_normal_brackets=PARALLEL_BRACKETS,
+                 request_spacing_seconds=REQUEST_SPACING)
+    print(f"  Fetch metrics: {stats['network_requests']} HTTP attempts, "
+          f"{stats['successful_requests']} succeeded, {stats['failed_requests']} failed, "
+          f"{stats['cache_hits']} cache hits, {stats['fetch_seconds']:.1f}s aggregate HTTP time, "
+          f"{stats['elapsed_seconds']:.1f}s elapsed, {WORKERS} workers, "
+          f"parallel normal brackets={PARALLEL_BRACKETS}", flush=True)
+    print('  Fetch metrics JSON: ' + json.dumps(stats, sort_keys=True), flush=True)
+    path = os.environ.get('OPENS_METRICS_PATH')
+    if path:
+        Path(path).write_text(json.dumps(stats, indent=2, sort_keys=True) + '\n')
 
 
 def clean(value):
@@ -212,6 +247,41 @@ def _fetch_bracket(url):
         return exc
 
 
+
+def _ordered_bracket_pages(jobs):
+    """Prefetch a bounded window; yield in input order for deterministic parsing.
+
+    Jobs carry (category, athlete group, bracket info). The worker only downloads
+    and builds an independent soup. All result inference and aggregation stay on
+    the main thread. Missing links do not issue requests. The serial mode is the
+    benchmark control and the immediate rollback option.
+    """
+    def fetch(job):
+        info = job[2]
+        return _fetch_bracket(info['url']) if info else None
+
+    if not PARALLEL_BRACKETS or WORKERS == 1:
+        for job in jobs:
+            yield (*job, fetch(job))
+        return
+
+    jobs = iter(jobs)
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for _ in range(WORKERS):
+            job = next(jobs, None)
+            if job is None:
+                break
+            pending.append((job, pool.submit(fetch, job)))
+        while pending:
+            job, future = pending.popleft()
+            fetched = future.result()
+            following = next(jobs, None)
+            if following is not None:
+                pending.append((following, pool.submit(fetch, following)))
+            yield (*job, fetched)
+
+
 def discover_open_class_links(entries, competition_id, roster):
     """Discover missing BJJCompSystem categories without hardcoded category IDs.
 
@@ -276,6 +346,7 @@ def discover_open_class_links(entries, competition_id, roster):
                 raise fetched
             soup = fetched
         except (requests.RequestException, ValueError) as exc:
+            _increment_stat('unavailable_discovery_brackets')
             print(f'  Bracket discovery unavailable: {url}: {exc}', flush=True)
             continue
         # Heading selector is intentionally broad: categories are rendered in
@@ -1373,18 +1444,23 @@ def fill_assignments(athletes, bracket_entries, previous_by_identity, competitio
 
     expanded = []
     completed, missed = 0, 0
-    for category, group in by_category.items():
-        info = bracket_entries.get(category)
+    jobs = ((category, group, bracket_entries.get(category))
+            for category, group in by_category.items())
+    for category, group, info, fetched in _ordered_bracket_pages(jobs):
         if not info:
             print(f'    Missing division link for {category}: {len(group)} registrations', flush=True)
             missed += len(group)
+            _increment_stat('missing_division_links')
             for athlete in group:
                 prior = previous_rows_for(previous_by_identity, athlete)
                 expanded.extend(row for row in prior if verified_match(row))
             continue
 
+        _increment_stat('normal_bracket_jobs')
         try:
-            bracket_soup = get_soup(info['url'])
+            if isinstance(fetched, Exception):
+                raise fetched
+            bracket_soup = fetched
             fights = parse_fights(bracket_soup)
             medal_matches = division_medal_matches(bracket_soup, fights)
             capture_unresolved_bracket_evidence(bracket_soup, fights, info['url'])
@@ -1394,6 +1470,8 @@ def fill_assignments(athletes, bracket_entries, previous_by_identity, competitio
             if bye_fight and not any(fight_contains_athlete(f, bye_fight['competitors'][0]['name']) for f in fights):
                 fights.append(bye_fight)
                 print(f'    Verified unscheduled BYE for {bye_fight["competitors"][0]["name"]} in {info["url"]}', flush=True)
+            if not fights:
+                _increment_stat('normal_brackets_without_fights')
             bracket_names = known_bracket_competitors(bracket_soup)
             print(f'    {info["url"]}: {len(fights)} scheduled or completed fight cards parsed', flush=True)
             for athlete in group:
@@ -1428,6 +1506,7 @@ def fill_assignments(athletes, bracket_entries, previous_by_identity, competitio
                     prior = previous_rows_for(previous_by_identity, athlete)
                     expanded.extend(row for row in prior if verified_match(row))
         except (requests.RequestException, ValueError) as exc:
+            _increment_stat('unavailable_normal_brackets')
             print(f'Bracket unavailable {info["url"]}: {exc}', flush=True)
             for athlete in group:
                 prior = previous_rows_for(previous_by_identity, athlete)
@@ -1504,6 +1583,7 @@ def roster_from_brackets(comp):
         if url in visited:
             continue
         visited.add(url)
+        _increment_stat('fallback_bracket_jobs')
         try:
             if isinstance(fetched, Exception):
                 raise fetched
@@ -1513,12 +1593,14 @@ def roster_from_brackets(comp):
             capture_unresolved_bracket_evidence(soup, fights, url)
             checked += 1
         except (requests.RequestException, ValueError) as exc:
+            _increment_stat('unavailable_fallback_brackets')
             print(f'  Category unavailable {url}: {exc}', flush=True)
             continue
         division = bracket_division_key(soup)
         if division is None and url in schedule_by_url:
             division = schedule_by_url[url][0]
         if division is None:
+            _increment_stat('fallback_brackets_without_identity')
             print(f'  Division identity not recognized: {url}', flush=True)
             continue
         # If the card is an unscheduled one-entrant final against BYE, keep it.
