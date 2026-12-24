@@ -350,6 +350,24 @@ def resolve_versions(occurrences):
     return new, False, True
 
 
+def occurrence_metadata(event):
+    """Sanitized source-occurrence identity independent of title edits and
+    Instagram /p/ versus /reel/ routes; no raw URL in reports or ledger."""
+    d, issue = parse_event_date(event.get("event_date_text"))
+    times, uncertain = start_times(event.get("event_date_text"))
+    if not times and not uncertain:
+        times, uncertain = start_times(event.get("event_name"))
+    if issue or uncertain or len(times) > 1:
+        return None, None
+    minute = None
+    if times:
+        h,m,mer=times[0]
+        minute=(h%12)*60+m+(720 if mer=="PM" else 0)
+    # validate_batch has already checked the complete URL.
+    shortcode=event["source_url"].rstrip("/").rsplit("/",1)[1]
+    return digest(json.dumps([shortcode,d.isoformat(),minute],separators=(",",":"))),minute
+
+
 def inspect_records(records, gyms, existing, today, mode):
     by_id=defaultdict(list)
     rejected=[]
@@ -380,7 +398,9 @@ def inspect_records(records, gyms, existing, today, mode):
         row,match,reasons=normalize(e,gyms,today)
         if conflict:
             reasons.append("conflicting_versions_same_id")
-        item={"candidate_sha256":digest(cid),"occurrences":len(occurrences),
+        occurrence_id,start_minute=occurrence_metadata(e)
+        item={"candidate_sha256":digest(cid),"source_occurrence_sha256":occurrence_id,
+              "start_minute_local":start_minute,"occurrences":len(occurrences),
               "directory_match":match,"status":"held","reasons":reasons,
               "corrected_schedule":corrected,"normalized_preview":row}
         results.append(item)
