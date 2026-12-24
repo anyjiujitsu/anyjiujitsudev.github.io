@@ -1,0 +1,11 @@
+name = "anyjj-events-intake-dev"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "EVENTS_INBOX"
+bucket_name = "anyjj-events-inbox-dev"
+
+# MUSE_WEBHOOK_TOKEN is a Cloudflare runtime secret (never commit its value).
+# No cron triggers; Muse initiates all deliveries.
