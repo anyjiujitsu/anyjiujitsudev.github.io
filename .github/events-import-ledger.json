@@ -20,6 +20,11 @@
       "row_sha256": "4db44c1d33c83b584f18f9ac635bad0330b9f1c24bd73e2aa2ea5b0cdc848005",
       "source_occurrence_sha256": "55f6a0c01a28ecf422b2eecb8ddcd0914c918b3491ee7547fb08cb6dae2d99a0"
     },
+    "60dfd5ad52a04e65535002ad69961cf0343bd380b6dafc6cefc94c8fd798669a": {
+      "disposition": "published",
+      "row_sha256": "5ee2e362de5d17f2725a6cafd00ee802ff08847ab12ab152f7f403189dfb912b",
+      "source_occurrence_sha256": "66f7c5ca9cc3fd874b9e12a757ae52f413d52feee678542259a30e5c8f304fcf"
+    },
     "8d4eefe3b7a41683386782903d541ef73956673ed1772d88acab64fb45e8aa05": {
       "disposition": "duplicate",
       "row_sha256": "f2f0464b4863b193fb9296c20aed539730d7e50235db70a3f5524ae9884d29dc",
