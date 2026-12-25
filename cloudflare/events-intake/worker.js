@@ -1,5 +1,6 @@
 // ANY DEV only. Authenticated, private, append-only Muse approved-event intake.
 // No GitHub credentials, publication, external fetches, or public read routes.
+// Optional direct Queue notification after a durable approved-only write.
 const HOST = 'anyjj-events-intake-dev.anynejiujitsu.workers.dev';
 const SOURCE = 'instagram-via-muse';
 const LIMIT = 1024 * 1024;
@@ -140,6 +141,21 @@ export default {
         httpMetadata:{contentType:'application/json'}
       });
       const duplicate = stored === null;
+      if (!test && env.EVENTS_AUTOMATION_ENABLED === 'true') {
+        // Await the queue write rather than acknowledging before it succeeds.
+        // Identical retries enqueue the same key again so a previously failed
+        // queue write can recover. The consumer collapses duplicate keys and
+        // ignores keys already archived; the Git ledger protects the CSV.
+        // Any queue failure returns retryable 503, with the R2 object intact.
+        if (!env.EVENTS_TRIGGER_QUEUE || typeof env.EVENTS_TRIGGER_QUEUE.send !== 'function') {
+          throw new Error('Missing DEV events queue binding');
+        }
+        await env.EVENTS_TRIGGER_QUEUE.send({
+          bucket:'anyjj-events-inbox-dev',
+          action:'PutObject',
+          object:{key}
+        });
+      }
       return response(duplicate ? 200 : 201,{ok:true,environment:'dev',mode,delivery_id:hash,approved:payload.events.length,stage:'received',duplicate});
     } catch(error) {
       if (error instanceof Invalid) return response(error.status,{ok:false,error:error.message});

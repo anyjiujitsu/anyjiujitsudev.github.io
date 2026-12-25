@@ -164,3 +164,46 @@ test('storage failure returns retryable 503 rather than acknowledgement',async()
   const {env}=setup();env.EVENTS_INBOX.put=async()=>{throw Error('storage failure')};
   const r=await send(env);assert.equal(r.status,503);assert.equal(r.body.ok,false);
 });
+
+test('queue opt-in emits only after durable approved R2 write',async()=>{
+  const {env,data}=setup();const messages=[];
+  env.EVENTS_AUTOMATION_ENABLED='true';
+  env.EVENTS_TRIGGER_QUEUE={async send(message){
+    assert.ok(data.has(message.object.key));
+    messages.push(message);
+  }};
+  const r=await send(env);
+  assert.equal(r.status,201);assert.equal(messages.length,1);
+  assert.deepEqual(messages[0],{bucket:'anyjj-events-inbox-dev',action:'PutObject',object:{key:[...data.keys()][0]}});
+  assert.equal((await send(env,fixture(),{path:'/v2/muse/approved/test'})).status,201);
+  assert.equal((await send(env,{}, {path:'/v2/ping'})).status,200);
+  assert.equal((await send(env,fixture(),{token:null})).status,401);
+  assert.equal(messages.length,1);
+});
+test('queue failure retains immutable object and retry re-enqueues identical key',async()=>{
+  const {env,data}=setup();const messages=[];
+  env.EVENTS_AUTOMATION_ENABLED='true';
+  env.EVENTS_TRIGGER_QUEUE={async send(){throw new Error('queue unavailable')}};
+  const first=await send(env);
+  assert.equal(first.status,503);assert.equal(data.size,1);
+  const original=[...data.values()][0];
+  env.EVENTS_TRIGGER_QUEUE={async send(m){messages.push(m)}};
+  const retry=await send(env);
+  assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true);
+  assert.equal(messages.length,1);assert.equal(data.size,1);
+  assert.deepEqual([...data.values()][0],original);
+});
+test('missing queue binding fails retryably only on approved path when enabled',async()=>{
+  const {env,data}=setup();env.EVENTS_AUTOMATION_ENABLED='true';
+  assert.equal((await send(env)).status,503);assert.equal(data.size,1);
+  assert.equal((await send(env,fixture(),{path:'/v2/muse/approved/test'})).status,201);
+});
+test('storage failure cannot enqueue and disabled producer never enqueues',async()=>{
+  const {env}=setup();let requests=0;
+  env.EVENTS_TRIGGER_QUEUE={async send(){requests++}};
+  env.EVENTS_AUTOMATION_ENABLED='false';
+  assert.equal((await send(env)).status,201);
+  env.EVENTS_AUTOMATION_ENABLED='true';env.EVENTS_INBOX.put=async()=>{throw Error('write failed')};
+  assert.equal((await send(env)).status,503);
+  assert.equal(requests,0);
+});
