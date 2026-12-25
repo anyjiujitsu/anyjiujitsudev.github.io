@@ -89,7 +89,7 @@ def get_bytes(client,key):
     return data
 
 
-def archive_one(client,task):
+def archive_one(client,task,*,write_status=None):
     key,dest=task["key"],task["destination"]
     data=get_bytes(client,key)
     if data is None:
@@ -97,6 +97,8 @@ def archive_one(client,task):
         archived=get_bytes(client,dest)
         if archived is None or canonical_hash(json.loads(archived))!=task["sha256"]:
             raise ValueError("Source missing without verified archive")
+        if write_status is not None:
+            write_status(key,json.loads(archived))
         return "already_archived"
     record=json.loads(data)
     events=reader.validate_batch(record,key,"approved")
@@ -109,6 +111,10 @@ def archive_one(client,task):
             raise
     if get_bytes(client,dest)!=data:
         raise ValueError("Archive copy failed byte comparison")
+    # A verified publication receipt must survive the handoff file. Do not
+    # remove the active object if the receipt cannot be durably written.
+    if write_status is not None:
+        write_status(key,record)
     # Intake uses immutable, conditionally created keys; no dashboard or
     # other clients may overwrite these keys. Recheck before deletion.
     if get_bytes(client,key)!=data:
@@ -143,15 +149,24 @@ def main():
             region_name="auto",aws_access_key_id=os.environ["EVENTS_R2_ARCHIVE_ACCESS_KEY_ID"],
             aws_secret_access_key=os.environ["EVENTS_R2_ARCHIVE_SECRET_ACCESS_KEY"],
             config=Config(signature_version="s3v4",connect_timeout=10,read_timeout=30,retries={"max_attempts":3,"mode":"standard"}))
+        from .publication_status import build_receipt, store_receipt
+        rows=reader.read_csv(ROOT/"events.csv",reader.EVENT_FIELDS)
+        gyms=reader.read_csv(ROOT/"directory.csv",reader.GYM_FIELDS)
+        status_counts={"created":0,"existing":0}
+        def write_status(key,record):
+            receipt=build_receipt(key,record,report,committed,rows,gyms)
+            created=store_receipt(client,receipt)
+            status_counts["created" if created else "existing"]+=1
         counts={"processed":0,"held":0,"already_archived":0,"failed":0}
         for task in manifest["objects"]:
             try:
-                counts[archive_one(client,task)]+=1
+                counts[archive_one(client,task,write_status=write_status)]+=1
             except Exception:
                 counts["failed"]+=1
         report["retention_result"]=counts
+        report["publication_receipts"]=status_counts
         args.report.write_text(json.dumps(report,indent=2)+"\n")
-        print(json.dumps({"retention_result":counts}))
+        print(json.dumps({"retention_result":counts,"publication_receipts":status_counts}))
         return int(counts["failed"]>0)
     except Exception as exc:
         print("DEV retention stopped: "+type(exc).__name__+"; inspect the committed ledger and R2 before retrying.")

@@ -57,6 +57,20 @@ async function dispatch(env, fetcher, keys, dispatches) {
     runId:result.workflow_run_id,dispatches,checks:0,keys},{delaySeconds:CHECK_DELAY});
   console.log('DEV publisher dispatched',result.workflow_run_id,'for',keys.length,'pending deliveries');
 }
+// Report a definitively exhausted verification chain, not a network timeout.
+// The private marker is subordinate to a later committed receipt. Keep the
+// active object and existing DLQ behavior so a manual or later run can recover.
+async function recordExhausted(env,keys) {
+  for (const key of keys) {
+    const delivery_id=key.slice(PREFIX.length,-5);
+    if (await env.EVENTS_INBOX.head('status/v2/'+delivery_id+'.json')) continue;
+    if (!await env.EVENTS_INBOX.head(key)) continue;
+    await env.EVENTS_INBOX.put('failed/v2/'+delivery_id+'.json',JSON.stringify({
+      schema:1,environment:'dev',delivery_id,reason:'publisher_retry_limit_reached',
+      recorded_at:new Date().toISOString()
+    }),{onlyIf:new Headers({'If-None-Match':'*'}),httpMetadata:{contentType:'application/json'}});
+  }
+}
 export async function consume(batch,env,fetcher=fetch) {
   if (batch.queue!==QUEUE || env.EVENTS_AUTOMATION_ENABLED!=='true' ||
       !env.EVENTS_ACTIONS_TOKEN || !env.EVENTS_INBOX || !env.EVENTS_TRIGGER_QUEUE) {
@@ -91,7 +105,10 @@ export async function consume(batch,env,fetcher=fetch) {
       } else {
         // Even a successful run may not have processed a later arrival or
         // may have archival disabled. The source key must actually be gone.
-        if (b.dispatches>=MAX_DISPATCHES) throw Error('Publisher retry limit reached');
+        if (b.dispatches>=MAX_DISPATCHES) {
+          await recordExhausted(env,keys);
+          throw Error('Publisher retry limit reached');
+        }
         await dispatch(env,fetcher,keys,b.dispatches+1);
       }
       message.ack();

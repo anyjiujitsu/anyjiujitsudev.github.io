@@ -1,5 +1,6 @@
 // ANY DEV only. Authenticated, private, append-only Muse approved-event intake.
-// No GitHub credentials, publication, external fetches, or public read routes.
+// No GitHub credentials or public R2 reads. Authenticated publication feedback.
+// Only status checks may fetch the fixed public DEV events.csv.
 // Optional direct Queue notification after a durable approved-only write.
 const HOST = 'anyjj-events-intake-dev.anynejiujitsu.workers.dev';
 const SOURCE = 'instagram-via-muse';
@@ -112,18 +113,168 @@ async function readBody(request) {
   try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
   catch { invalid('invalid_json',400); }
 }
+// Only this fixed, public DEV data URL is fetched; never forward credentials.
+const PUBLIC_CSV = 'https://anyjiujitsu.github.io/anyjiujitsudev.github.io/events.csv';
+const CSV_FIELDS = ['EVENT','FOR','WHERE','CITY','STATE','DAY','DATE','MEMBER',
+  'NONMEMBER','PRESALE','CASH','VENMO','SIGN UP','LAT','LON','CREATED'];
+const ROW_INDEXES = [0,1,2,3,4,6];
+const HEX = /^[a-f0-9]{64}$/;
+const REASON = /^[a-z][a-z0-9_]{0,95}$/;
+const REASON_TEXT = {
+  multiple_or_range_dates:'The flyer contains multiple dates or a date range; approve each occurrence separately.',
+  no_exact_directory_match:'The gym or organizer could not be matched to the directory.',
+  directory_location_conflict:'The event location differs from the gym directory.',
+  host_name_differs_from_directory:'The submitted gym name differs from the directory.',
+  past_event:'The event date has already passed.',
+  same_day_start_passed:'The event has already started.',
+  same_day_start_unknown:'The event is today but its start time could not be confirmed.',
+  previously_held_requires_resolution:'This event was previously held and requires explicit resolution.',
+  delivery_version_differs_from_processed_event:'This delivery differs from the processed version of the event.',
+  processed_row_missing_from_csv:'The event was processed previously, but its row is no longer present in the repository CSV.',
+  publisher_retry_limit_reached:'Automatic publisher attempts ended without processing this delivery. The source remains in R2 for recovery.'
+};
+function reasonText(codes) {
+  return codes.map(c=>REASON_TEXT[c] || (c.replace(/_/g,' ') + '.')).join(' ');
+}
+// RFC-style CSV, including escaped quotes, commas, CRLF and quoted newlines.
+// Confirm the header as well as the exact six event identification fields.
+export function publicCsvContains(text, expected) {
+  text=text.replace(/^\uFEFF/,'');
+  let row=[], field='', quoted=false, closed=false, first=true, found=false;
+  function endRow() {
+    row.push(field);
+    if (first) {
+      if (JSON.stringify(row)!==JSON.stringify(CSV_FIELDS)) throw Error('Unexpected public CSV header');
+      first=false;
+    } else if (row.length!==CSV_FIELDS.length) {
+      throw Error('Malformed public CSV row');
+    } else if (ROW_INDEXES.every((index,i)=>row[index]===expected[i])) {
+      found=true;
+    }
+    row=[]; field=''; closed=false;
+  }
+  for (let i=0;i<text.length;i++) {
+    const c=text[i];
+    if (quoted) {
+      if (c==='"') {
+        if (text[i+1]==='"') { field+='"'; i++; }
+        else { quoted=false; closed=true; }
+      } else field+=c;
+    } else if (c===',') {
+      row.push(field); field=''; closed=false;
+    } else if (c==='\r' || c==='\n') {
+      if (c==='\r' && text[i+1]==='\n') i++;
+      endRow();
+      if (found) return true;
+    } else if (c==='"' && !field && !closed) {
+      quoted=true;
+    } else {
+      if (closed || c==='"') throw Error('Malformed public CSV quoting');
+      field+=c;
+    }
+  }
+  if (quoted) throw Error('Unclosed public CSV quote');
+  if (field || row.length || closed) endRow();
+  return found;
+}
+async function publicRowVisible(expected, fetcher=fetch) {
+  if (!Array.isArray(expected) || expected.length!==ROW_INDEXES.length ||
+      !expected.every(x=>typeof x==='string' && x.length<=512)) throw Error('Invalid receipt row');
+  // Only a positive exact match confirms publication. A failed request,
+  // delayed deployment, old CDN response or size limit cannot prove failure.
+  const r=await fetcher(PUBLIC_CSV,{cache:'no-store',redirect:'error',headers:{Accept:'text/csv'}});
+  if (!r.ok || !r.body) throw Error('Public CSV unavailable');
+  const limit=2*1024*1024;
+  if (Number(r.headers.get('Content-Length'))>limit) throw Error('Public CSV too large');
+  const reader=r.body.getReader();
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let total=0, text='';
+  try {
+    for (;;) {
+      const {value,done}=await reader.read();
+      if (done) break;
+      total+=value.byteLength;
+      if (total>limit) { await reader.cancel().catch(()=>{}); throw Error('Public CSV too large'); }
+      text+=decoder.decode(value,{stream:true});
+    }
+    text+=decoder.decode();
+  } finally { reader.releaseLock(); }
+  return publicCsvContains(text,expected);
+}
+async function statusRecord(env,key) {
+  const obj=await env.EVENTS_INBOX.get(key);
+  if (!obj) return null;
+  if (obj.size>8*1024*1024) throw Error('Invalid receipt size');
+  return await obj.json();
+}
+async function publicationStatus(url,env) {
+  const query=url.searchParams;
+  if ([...query.keys()].length!==2 || query.getAll('delivery_id').length!==1 ||
+      query.getAll('candidate_id').length!==1 ||
+      !HEX.test(query.get('delivery_id') || '')) {
+    return response(400,{ok:false,error:'invalid_status_query'});
+  }
+  const delivery_id=query.get('delivery_id'), candidate_id=query.get('candidate_id');
+  if (typeof candidate_id!=='string' || !candidate_id.trim() || candidate_id.length>2048)
+    return response(400,{ok:false,error:'invalid_candidate_id'});
+  const cid=Array.from(new Uint8Array(await digest(candidate_id)),b=>b.toString(16).padStart(2,'0')).join('');
+  const result=(publication_status,reason,reason_codes=[])=>response(200,{
+    ok:true,environment:'dev',candidate_id,delivery_id,publication_status,reason,reason_codes
+  });
+  const receipt=await statusRecord(env,'status/v2/'+delivery_id+'.json');
+  if (receipt) {
+    if (receipt.schema!==1 || receipt.environment!=='dev' || receipt.delivery_id!==delivery_id ||
+        !object(receipt.candidates)) throw Error('Invalid status receipt');
+    const item=owns(receipt.candidates,cid)?receipt.candidates[cid]:null;
+    if (!item) return response(404,{ok:false,error:'status_not_found'});
+    if (item.state==='held') {
+      if (!Array.isArray(item.reasons) || !item.reasons.length || !item.reasons.every(c=>typeof c==='string' && REASON.test(c)))
+        throw Error('Invalid held reasons');
+      return result('held',reasonText(item.reasons),item.reasons);
+    }
+    if (!['committed','already_committed'].includes(item.state)) throw Error('Invalid receipt state');
+    try {
+      if (await publicRowVisible(item.row)) return result(
+        item.state==='committed'?'published':'already_published',
+        'Confirmed in the published DEV events CSV.');
+      return result('pending','Repository commit confirmed; waiting for the event on the DEV website.',['awaiting_website']);
+    } catch {
+      return result('pending','Repository commit confirmed; website verification temporarily unavailable.',['website_verification_unavailable']);
+    }
+  }
+  // Only an actual approved delivery can return pending or failed. Test
+  // objects, unknown IDs, and other candidates never resolve via this route.
+  const active=await statusRecord(env,'approved/v2/'+delivery_id+'.json');
+  if (active?.environment==='dev' && active.mode==='approved' && active.delivery_id===delivery_id &&
+      Array.isArray(active.payload?.events) && active.payload.events.some(e=>e.candidate_id===candidate_id && e.approval_status==='approved')) {
+    const failure=await statusRecord(env,'failed/v2/'+delivery_id+'.json');
+    if (failure?.schema===1 && failure.environment==='dev' && failure.delivery_id===delivery_id &&
+        failure.reason==='publisher_retry_limit_reached') {
+      // A completed receipt always takes precedence over a prior failed attempt.
+      // Check again in case a concurrent job wrote it while reading the inbox.
+      if (await statusRecord(env,'status/v2/'+delivery_id+'.json')) return result('pending','Publication outcome is being finalized.');
+      return result('failed',reasonText([failure.reason]),[failure.reason]);
+    }
+    return result('pending','Approved delivery received; awaiting publisher.',['awaiting_publisher']);
+  }
+  // An archive predating this feature may have no per-delivery receipt.
+  return response(404,{ok:false,error:'status_not_found'});
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const test = url.pathname === '/v2/muse/approved/test';
     const ping = url.pathname === '/v2/ping';
-    if (url.hostname !== HOST || !(test || ping || url.pathname === '/v2/muse/approved') || url.search) return response(404,{ok:false,error:'not_found'});
-    if (request.method !== 'POST') return response(405,{ok:false,error:'method_not_allowed'});
+    const status = url.pathname === '/v2/muse/approved/status';
+    if (url.hostname !== HOST || !(status || test || ping || url.pathname === '/v2/muse/approved') || (!status && url.search)) return response(404,{ok:false,error:'not_found'});
+    if (request.method !== (status?'GET':'POST')) return response(405,{ok:false,error:'method_not_allowed'});
     if (!/^[a-f0-9]{64}$/.test(env.MUSE_WEBHOOK_TOKEN || '') || !env.EVENTS_INBOX || typeof env.EVENTS_INBOX.put !== 'function') {
       return response(503,{ok:false,error:'not_configured'});
     }
     try {
       if (!await authorized(request, env.MUSE_WEBHOOK_TOKEN)) return response(401,{ok:false,error:'unauthorized'});
+      if (status) return await publicationStatus(url,env);
       if (ping) return response(200,{ok:true,environment:'dev',mode:'ping'});
       if (!/^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test((request.headers.get('Content-Type') || '').trim())) return response(415,{ok:false,error:'unsupported_media_type'});
       const payload = normalize(await readBody(request));

@@ -8,7 +8,7 @@ Object.defineProperty(crypto.subtle,'timingSafeEqual',{
   value:(a,b)=>timingSafeEqual(Buffer.from(a),Buffer.from(b))
 });
 const workerSource = readFileSync(new URL('../cloudflare/events-intake/worker.js', import.meta.url),'utf8');
-const {default:worker} = await import('data:text/javascript;base64,' + Buffer.from(workerSource).toString('base64'));
+const {default:worker,publicCsvContains} = await import('data:text/javascript;base64,' + Buffer.from(workerSource).toString('base64'));
 const TOKEN = 'a'.repeat(64);
 const HOST = 'https://anyjj-events-intake-dev.anynejiujitsu.workers.dev';
 function fixture() {
@@ -23,6 +23,7 @@ function fixture() {
 function setup() {
   const data=new Map();
   return {data,env:{MUSE_WEBHOOK_TOKEN:TOKEN,EVENTS_INBOX:{
+    async get(key) { return data.has(key)?{async json(){return data.get(key)}}:null; },
     async put(key,body,options) {
       assert.equal(options.onlyIf.get('If-None-Match'),'*');
       assert.equal(options.httpMetadata.contentType,'application/json');
@@ -206,4 +207,92 @@ test('storage failure cannot enqueue and disabled producer never enqueues',async
   env.EVENTS_AUTOMATION_ENABLED='true';env.EVENTS_INBOX.put=async()=>{throw Error('write failed')};
   assert.equal((await send(env)).status,503);
   assert.equal(requests,0);
+});
+
+const PUBLIC='https://anyjiujitsu.github.io/anyjiujitsudev.github.io/events.csv';
+const HEADER='EVENT,FOR,WHERE,CITY,STATE,DAY,DATE,MEMBER,NONMEMBER,PRESALE,CASH,VENMO,SIGN UP,LAT,LON,CREATED';
+const IDENTITY=['Open Mat','Holiday Open Mat: 9AM','Example Academy','Whitman','Massachusetts','12/25/2026'];
+const LINE='Open Mat,Holiday Open Mat: 9AM,Example Academy,Whitman,Massachusetts,Friday,12/25/2026,,,,,,,42,-71,12/24/2026';
+const candidate=fixture().events[0].candidate_id;
+const candidateHash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(candidate))).toString('hex');
+function statusPath(delivery,cid=candidate) {
+  return '/v2/muse/approved/status?'+new URLSearchParams({delivery_id:delivery,candidate_id:cid});
+}
+async function check(env,delivery,cid=candidate,opts={}) {
+  return send(env,undefined,{method:'GET',path:statusPath(delivery,cid),...opts});
+}
+function addReceipt(data,delivery,state,extra={}) {
+  data.set('status/v2/'+delivery+'.json',{
+    schema:1,environment:'dev',delivery_id:delivery,candidates:{
+      [candidateHash]:{state,reasons:[],row:IDENTITY,...extra}
+    }
+  });
+}
+test('status requires exact authenticated GET, both IDs and no extra parameters',async()=>{
+  const {env,data}=setup();const first=await send(env);const id=first.body.delivery_id;
+  assert.equal((await check(env,id,candidate,{token:null})).status,401);
+  assert.equal((await check(env,id,candidate,{method:'POST'})).status,405);
+  assert.equal((await check(env,id,candidate,{origin:'https://anyjj-events-intake-prod.anynejiujitsu.workers.dev'})).status,404);
+  assert.equal((await check(env,'x')).status,400);
+  assert.equal((await send(env,undefined,{method:'GET',path:statusPath(id)+'&candidate_id=duplicate'})).status,400);
+  assert.equal((await check(env,id)).body.publication_status,'pending');
+  assert.equal((await check(env,id,'different')).status,404);
+  assert.equal(data.size,1);
+});
+test('test receipt never resolves through status path',async()=>{
+  const {env}=setup();const r=await send(env,fixture(),{path:'/v2/muse/approved/test'});
+  assert.equal((await check(env,r.body.delivery_id)).status,404);
+});
+test('held status includes readable reason even after source archive disappears',async()=>{
+  const {env,data}=setup();const id='b'.repeat(64);
+  addReceipt(data,id,'held',{reasons:['directory_location_conflict','multiple_or_range_dates']});
+  const r=await check(env,id);
+  assert.equal(r.body.publication_status,'held');
+  assert.match(r.body.reason,/location differs/);
+  assert.match(r.body.reason,/multiple dates/);
+  assert.equal(r.body.delivery_id,id);assert.equal(r.body.candidate_id,candidate);
+  assert.equal(r.body.row,undefined);assert.equal(r.headers.get('Cache-Control'),'no-store');
+  assert.equal((await check(env,id,'other')).status,404);
+});
+test('public CSV exact match respects commas, quotes, newlines and dates',()=>{
+  assert.equal(publicCsvContains(HEADER+'\n'+LINE+'\n',IDENTITY),true);
+  assert.equal(publicCsvContains(HEADER+'\r\n'+LINE+'\r\n',IDENTITY),true);
+  assert.equal(publicCsvContains(HEADER+'\n'+LINE,IDENTITY),true);
+  assert.equal(publicCsvContains(HEADER+'\n'+LINE,IDENTITY.with(5,'12/26/2026')),false);
+  const quoted=LINE.replace('Holiday Open Mat: 9AM','"Holiday, ""Open Mat""\n9AM"');
+  assert.equal(publicCsvContains(HEADER+'\n'+quoted+'\n',IDENTITY.with(1,'Holiday, "Open Mat"\n9AM')),true);
+  assert.throws(()=>publicCsvContains('OTHER,HEADER\n'+LINE,IDENTITY));
+});
+test('commit is pending until exact event reaches deployed CSV; already published also verified',async()=>{
+  const {env,data}=setup();const id='c'.repeat(64);
+  addReceipt(data,id,'committed');
+  const originalFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async (url,opts)=>{
+      assert.equal(url,PUBLIC);assert.equal(opts.cache,'no-store');assert.equal(opts.redirect,'error');
+      assert.equal(opts.headers.Authorization,undefined);
+      return new Response(HEADER+'\n'+LINE.replace('12/25/2026','12/26/2026'));
+    };
+    assert.equal((await check(env,id)).body.publication_status,'pending');
+    globalThis.fetch=async()=>{throw Error('network error')};
+    assert.equal((await check(env,id)).body.publication_status,'pending');
+    globalThis.fetch=async()=>new Response(HEADER+'\n'+LINE+'\n');
+    assert.equal((await check(env,id)).body.publication_status,'published');
+    addReceipt(data,id,'already_committed');
+    assert.equal((await check(env,id)).body.publication_status,'already_published');
+  } finally { globalThis.fetch=originalFetch; }
+});
+test('confirmed exhausted attempt is failed, but a later receipt wins',async()=>{
+  const {env,data}=setup();const first=await send(env);const id=first.body.delivery_id;
+  data.set('failed/v2/'+id+'.json',{schema:1,environment:'dev',delivery_id:id,reason:'publisher_retry_limit_reached'});
+  assert.equal((await check(env,id)).body.publication_status,'failed');
+  addReceipt(data,id,'held',{reasons:['no_exact_directory_match']});
+  assert.equal((await check(env,id)).body.publication_status,'held');
+});
+test('same candidate with two different deliveries returns distinct outcomes',async()=>{
+  const {env,data}=setup();const id='e'.repeat(64),id2='f'.repeat(64);
+  addReceipt(data,id,'held',{reasons:['host_name_differs_from_directory']});
+  addReceipt(data,id2,'held',{reasons:['directory_location_conflict']});
+  assert.equal((await check(env,id)).body.reason_codes[0],'host_name_differs_from_directory');
+  assert.equal((await check(env,id2)).body.reason_codes[0],'directory_location_conflict');
 });
