@@ -36,6 +36,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_events_intake.py' -v
           python -m unittest discover -s tests -p 'test_events_publish.py' -v
           python -m unittest discover -s tests -p 'test_events_retention.py' -v
+          python -m unittest discover -s tests -p 'test_events_status.py' -v
       - name: Install R2 client
         run: python -m pip install 'boto3>=1.35,<2'
       - name: Read approved DEV inbox and prepare publication
