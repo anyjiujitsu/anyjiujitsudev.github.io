@@ -1,5 +1,5 @@
 """DEV-only approved-inbox publisher. Plan or stage append-only CSV+ledger edits.
-Git commit/push is a separate guarded Actions step. No R2 writes."""
+Git commit/push and optional retention are separate guarded Actions steps. No R2 writes."""
 from __future__ import annotations
 
 import argparse
@@ -28,10 +28,18 @@ def empty_ledger():
 
 
 def validate_ledger(data):
-    if (not isinstance(data,dict) or set(data)!={"schema","environment","entries"}
+    if (not isinstance(data,dict) or set(data) not in ({"schema","environment","entries"},{"schema","environment","entries","holds"})
             or type(data["schema"]) is not int or data["schema"]!=1 or data["environment"]!="dev"
             or not isinstance(data["entries"],dict) or len(data["entries"])>MAX_LEDGER):
         raise ValueError("Invalid DEV import ledger")
+    holds=data.get("holds",{})
+    if not isinstance(holds,dict) or len(holds)+len(data["entries"])>MAX_LEDGER:
+        raise ValueError("Invalid DEV held index")
+    for cid, sources in holds.items():
+        if (not isinstance(cid,str) or not HASH.fullmatch(cid) or not isinstance(sources,list)
+                or len(sources)>100 or any(not isinstance(x,str) or not HASH.fullmatch(x) for x in sources)
+                or len(sources)!=len(set(sources))):
+            raise ValueError("Invalid DEV held index entry")
     for cid,v in data["entries"].items():
         if (not isinstance(cid,str) or not HASH.fullmatch(cid) or not isinstance(v,dict)
                 or set(v)!={"row_sha256","source_occurrence_sha256","disposition"}
@@ -48,7 +56,7 @@ def row_digest(row):
     return reader.digest(json.dumps([*fields,d.isoformat()],ensure_ascii=False,separators=(",",":")))
 
 
-def plan_import(records, gyms, existing, ledger, now):
+def plan_import(records, gyms, existing, ledger, now, *, retention=False):
     """Always validate the real approved prefix, never the test prefix."""
     validate_ledger(ledger)
     if now.utcoffset() is None:
@@ -60,6 +68,8 @@ def plan_import(records, gyms, existing, ledger, now):
         raise ValueError("Rejected approved batch; no changes made")
     result=copy.deepcopy(ledger)
     entries=result["entries"]
+    held_index=result.get("holds",{})
+    held_sources={source for sources in held_index.values() for source in sources}
     recorded_rows={v["row_sha256"] for v in entries.values()}
     recorded_sources=defaultdict(set)
     for v in entries.values():
@@ -76,6 +86,9 @@ def plan_import(records, gyms, existing, ledger, now):
         decision={"candidate_sha256":cid,"status":"held","reasons":list(item["reasons"]),
                   "normalized_preview":row}
         decisions.append(decision)
+        if cid not in entries and (cid in held_index or source in held_sources):
+            decision["reasons"].append("previously_held_requires_resolution")
+            continue
         if cid in entries:
             # Never reinsert a previously processed ID, even after manual deletion.
             known=entries[cid]
@@ -137,6 +150,20 @@ def plan_import(records, gyms, existing, ledger, now):
         recorded_rows.add(fp)
         recorded_sources[source].add(fp)
         decision.update(status="ready_to_append" if status=="published" else status,reasons=[reason])
+    if retention:
+        # Quarantined records must not become eligible simply because they
+        # disappear from the active prefix. Store durable hashes, not payloads.
+        sources={x["candidate_sha256"]:x.get("source_occurrence_sha256") for x in report["results"]}
+        for decision in decisions:
+            if decision["status"]=="held":
+                cid=decision["candidate_sha256"]
+                held_index.setdefault(cid,[])
+                source=sources.get(cid)
+                if source and source not in held_index[cid]:
+                    held_index[cid].append(source)
+                    held_index[cid].sort()
+        if held_index:
+            result["holds"]=held_index
     validate_ledger(result)
     # Deterministic append order, without reordering existing rows.
     new_rows.sort(key=lambda r:(reader.parse_existing_date(r["DATE"]),reader.key(r["STATE"]),reader.key(r["WHERE"]),reader.title_key(r["FOR"])))
@@ -150,6 +177,7 @@ def plan_import(records, gyms, existing, ledger, now):
         "counts":{k:counts[k] for k in ("ready_to_append","duplicate","previously_processed","held")},
         "hold_reasons":dict(Counter(reason for x in decisions if x["status"]=="held" for reason in x["reasons"])),
         "rows_to_append":len(new_rows),"new_ledger_entries":len(entries)-len(ledger["entries"]),
+        "new_hold_entries":len(result.get("holds",{}))-len(ledger.get("holds",{})),
         "decisions":decisions
     }
 
@@ -180,12 +208,13 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode",choices=("plan","publish"),default="plan")
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--retention",action="store_true",help="Plan or stage quarantine index and archive manifest")
     args=parser.parse_args()
     # Runtime guard complements the workflow's repository/main guard.
     if (os.environ.get("GITHUB_REPOSITORY")!=reader.REPO or
             os.environ.get("GITHUB_REF")!="refs/heads/main" or
             os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch"):
-        parser.error("Only a manual DEV main workflow may run this publisher")
+        parser.error("Only a DEV main dispatch workflow may run this publisher")
     output=args.output.resolve()
     if output.is_relative_to(ROOT) or output.suffix!=".json":
         parser.error("Output must be JSON outside the repository")
@@ -196,7 +225,16 @@ def main():
         ledger=json.loads(ledger_path.read_text(encoding="utf-8"))
         gyms=reader.read_csv(ROOT/"directory.csv",reader.GYM_FIELDS)
         events=reader.read_csv(event_path,reader.EVENT_FIELDS)
-        rows,next_ledger,report=plan_import(reader.r2_records("approved"),gyms,events,ledger,datetime.now(EASTERN))
+        records=list(reader.r2_records("approved"))
+        rows,next_ledger,report=plan_import(records,gyms,events,ledger,datetime.now(EASTERN),retention=args.retention)
+        if args.retention:
+            from .retire_inbox import archive_plan
+            manifest=archive_plan(records,report["decisions"],next_ledger)
+            report["retention_plan"]={kind:sum(task["destination"].startswith(kind+"/") for task in manifest["objects"]) for kind in ("processed","held")}
+            if args.mode=="publish":
+                manifest_path=output.with_name("any-events-retention-manifest.json")
+                manifest_path.write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")
+
         new_csv=append_csv(event_path.read_bytes(),rows)
         report["mode"]=args.mode
         report["csv_staged"] = False
