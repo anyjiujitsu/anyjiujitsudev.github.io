@@ -39,6 +39,11 @@
       "disposition": "published",
       "row_sha256": "4e703349b0c63fd24d04cd3e3c1627541b2cb8e460ab86d583a5381ba41c4c01",
       "source_occurrence_sha256": "0ef501b70b6b4104c20fdc5cf05ff5194aa556d32aa3e36366163b0db29b291e"
+    },
+    "fe0abfb9fd4a9f07177df417d16e9d237104d86faaf969f4e8b486588c529448": {
+      "disposition": "published",
+      "row_sha256": "eac983620dd9aa2df5cb78f08a1c7bef0eaccedd5eaade33de71d53b92a85f5e",
+      "source_occurrence_sha256": "8acb784cf4ba1da6f4e92da9d007b8d5baef59c6af13ad26c42bebf17af2f433"
     }
   },
   "environment": "dev",
