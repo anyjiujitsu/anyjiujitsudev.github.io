@@ -35,6 +35,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_events_intake.py' -v
           python -m unittest discover -s tests -p 'test_events_publish.py' -v
+          python -m unittest discover -s tests -p 'test_events_retention.py' -v
       - name: Install R2 client
         run: python -m pip install 'boto3>=1.35,<2'
       - name: Read approved DEV inbox and prepare publication
@@ -43,10 +44,13 @@ jobs:
           EVENTS_R2_ACCESS_KEY_ID: ${{ secrets.EVENTS_R2_ACCESS_KEY_ID }}
           EVENTS_R2_SECRET_ACCESS_KEY: ${{ secrets.EVENTS_R2_SECRET_ACCESS_KEY }}
           PUBLISH_MODE: ${{ inputs.mode }}
+          RETENTION_ENABLED: ${{ vars.EVENTS_ARCHIVE_ENABLED }}
         run: |
           set -euo pipefail
           test -z "$(git status --porcelain)"
-          python -m events_intake.publish_inbox --mode "$PUBLISH_MODE" --output "${RUNNER_TEMP}/any-events-publish.json"
+          args=()
+          if [ "$RETENTION_ENABLED" = true ]; then args+=(--retention); fi
+          python -m events_intake.publish_inbox --mode "$PUBLISH_MODE" --output "${RUNNER_TEMP}/any-events-publish.json" "${args[@]}"
       - name: Commit and push only the event CSV and import ledger
         if: inputs.mode == 'publish'
         env:
@@ -69,7 +73,7 @@ jobs:
           if [ "$changed" = "$ledger" ]; then
             # A workflow-token-only ledger commit does not trigger Pages.
             export PUSH_TOKEN="$LEDGER_TOKEN"
-            message="Record already-listed Muse events"
+            message="Record processed and held Muse events"
           elif [ "$changed" = "$(printf '%s\n' "$ledger" events.csv | LC_ALL=C sort)" ]; then
             export PUSH_TOKEN="$DEV_PUBLISH_PAT"
             message="Append approved Muse events"
@@ -125,6 +129,14 @@ jobs:
           else
             echo "CSV and ledger committed together. Verify Pages deployment in Actions."
           fi
+      - name: Archive verified DEV deliveries after commit
+        if: inputs.mode == 'publish' && vars.EVENTS_ARCHIVE_ENABLED == 'true'
+        env:
+          EVENTS_R2_ACCOUNT_ID: ${{ vars.EVENTS_R2_ACCOUNT_ID }}
+          EVENTS_R2_ARCHIVE_ACCESS_KEY_ID: ${{ secrets.EVENTS_R2_ARCHIVE_ACCESS_KEY_ID }}
+          EVENTS_R2_ARCHIVE_SECRET_ACCESS_KEY: ${{ secrets.EVENTS_R2_ARCHIVE_SECRET_ACCESS_KEY }}
+        run: |
+          python -m events_intake.retire_inbox --manifest "${RUNNER_TEMP}/any-events-retention-manifest.json" --report "${RUNNER_TEMP}/any-events-publish.json"
       - name: Upload sanitized publication report
         if: always()
         uses: actions/upload-artifact@v6
