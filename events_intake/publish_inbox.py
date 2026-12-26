@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import inspect_inbox as reader
+from .held_recovery import recovery_problem, archived_parent
 
 ROOT=Path(__file__).resolve().parents[1]
 LEDGER_REL=".github/events-import-ledger.json"
@@ -28,7 +29,7 @@ def empty_ledger():
 
 
 def validate_ledger(data):
-    if (not isinstance(data,dict) or set(data) not in ({"schema","environment","entries"},{"schema","environment","entries","holds"})
+    if (not isinstance(data,dict) or not {"schema","environment","entries"} <= set(data) <= {"schema","environment","entries","holds","held_recoveries"}
             or type(data["schema"]) is not int or data["schema"]!=1 or data["environment"]!="dev"
             or not isinstance(data["entries"],dict) or len(data["entries"])>MAX_LEDGER):
         raise ValueError("Invalid DEV import ledger")
@@ -40,6 +41,13 @@ def validate_ledger(data):
                 or len(sources)>100 or any(not isinstance(x,str) or not HASH.fullmatch(x) for x in sources)
                 or len(sources)!=len(set(sources))):
             raise ValueError("Invalid DEV held index entry")
+    attempts=data.get("held_recoveries",{})
+    if not isinstance(attempts,dict) or len(attempts)>MAX_LEDGER:
+        raise ValueError("Invalid DEV recovery history")
+    for delivery,cid in attempts.items():
+        if (not isinstance(delivery,str) or not HASH.fullmatch(delivery)
+                or not isinstance(cid,str) or not HASH.fullmatch(cid) or cid not in holds):
+            raise ValueError("Invalid DEV held recovery")
     for cid,v in data["entries"].items():
         if (not isinstance(cid,str) or not HASH.fullmatch(cid) or not isinstance(v,dict)
                 or set(v)!={"row_sha256","source_occurrence_sha256","disposition"}
@@ -56,12 +64,13 @@ def row_digest(row):
     return reader.digest(json.dumps([*fields,d.isoformat()],ensure_ascii=False,separators=(",",":")))
 
 
-def plan_import(records, gyms, existing, ledger, now, *, retention=False):
+def plan_import(records, gyms, existing, ledger, now, *, retention=False, recovery_lookup=None):
     """Always validate the real approved prefix, never the test prefix."""
     validate_ledger(ledger)
     if now.utcoffset() is None:
         raise ValueError("Timezone-aware clock required")
     local=now.astimezone(EASTERN)
+    records=list(records)
     report=reader.inspect_records(records,gyms,existing,local.date(),"approved")
     # Fail closed on malformed batches; no partial publication.
     if report["rejected_batches"]:
@@ -70,6 +79,16 @@ def plan_import(records, gyms, existing, ledger, now, *, retention=False):
     entries=result["entries"]
     held_index=result.get("holds",{})
     held_sources={source for sources in held_index.values() for source in sources}
+    held_owners=defaultdict(set)
+    for owner,sources in held_index.items():
+        for source in sources:
+            held_owners[source].add(owner)
+    attempts=result.get("held_recoveries",{})
+    active=defaultdict(list)
+    for key,record in records:
+        for event in reader.validate_batch(record,key,"approved"):
+            active[reader.digest(event["candidate_id"])].append(record)
+    revalidations=0
     recorded_rows={v["row_sha256"] for v in entries.values()}
     recorded_sources=defaultdict(set)
     for v in entries.values():
@@ -86,9 +105,6 @@ def plan_import(records, gyms, existing, ledger, now, *, retention=False):
         decision={"candidate_sha256":cid,"status":"held","reasons":list(item["reasons"]),
                   "normalized_preview":row}
         decisions.append(decision)
-        if cid not in entries and (cid in held_index or source in held_sources):
-            decision["reasons"].append("previously_held_requires_resolution")
-            continue
         if cid in entries:
             # Never reinsert a previously processed ID, even after manual deletion.
             known=entries[cid]
@@ -96,6 +112,23 @@ def plan_import(records, gyms, existing, ledger, now, *, retention=False):
                 decision.update(status="previously_processed",reasons=["candidate_already_processed"])
             else:
                 decision["reasons"].append("processed_candidate_changed")
+            continue
+        recoveries=[r for r in active[cid] if "recovery_of" in r["payload"]]
+        if recoveries:
+            if not retention:
+                problem="recovery_requires_retention"
+            elif len(active[cid])!=1:
+                problem="multiple_active_recovery_versions"
+            else:
+                problem=recovery_problem(recoveries[0],cid,held_index,attempts,recovery_lookup)
+                if problem is None and held_owners[source]-{cid}:
+                    problem="recovery_conflicting_held_source"
+            if problem:
+                decision["reasons"].append(problem)
+                continue
+            revalidations+=1
+        elif cid in held_index or source in held_sources:
+            decision["reasons"].append("previously_held_requires_resolution")
             continue
         if item["status"]=="held":
             # Do not ledger uncertain or historical candidates as successfully processed.
@@ -159,11 +192,16 @@ def plan_import(records, gyms, existing, ledger, now, *, retention=False):
                 cid=decision["candidate_sha256"]
                 held_index.setdefault(cid,[])
                 source=sources.get(cid)
+                for record in active[cid]:
+                    if "recovery_of" in record["payload"]:
+                        attempts.setdefault(record["delivery_id"],cid)
                 if source and source not in held_index[cid]:
                     held_index[cid].append(source)
                     held_index[cid].sort()
         if held_index:
             result["holds"]=held_index
+        if attempts:
+            result["held_recoveries"]=attempts
     validate_ledger(result)
     # Deterministic append order, without reordering existing rows.
     new_rows.sort(key=lambda r:(reader.parse_existing_date(r["DATE"]),reader.key(r["STATE"]),reader.key(r["WHERE"]),reader.title_key(r["FOR"])))
@@ -178,6 +216,8 @@ def plan_import(records, gyms, existing, ledger, now, *, retention=False):
         "hold_reasons":dict(Counter(reason for x in decisions if x["status"]=="held" for reason in x["reasons"])),
         "rows_to_append":len(new_rows),"new_ledger_entries":len(entries)-len(ledger["entries"]),
         "new_hold_entries":len(result.get("holds",{}))-len(ledger.get("holds",{})),
+        "recovery_revalidations":revalidations,
+        "new_held_recoveries":len(result.get("held_recoveries",{}))-len(ledger.get("held_recoveries",{})),
         "decisions":decisions
     }
 
@@ -225,8 +265,10 @@ def main():
         ledger=json.loads(ledger_path.read_text(encoding="utf-8"))
         gyms=reader.read_csv(ROOT/"directory.csv",reader.GYM_FIELDS)
         events=reader.read_csv(event_path,reader.EVENT_FIELDS)
-        records=list(reader.r2_records("approved"))
-        rows,next_ledger,report=plan_import(records,gyms,events,ledger,datetime.now(EASTERN),retention=args.retention)
+        client=reader.r2_client()
+        records=list(reader.r2_records("approved",client=client))
+        rows,next_ledger,report=plan_import(records,gyms,events,ledger,datetime.now(EASTERN),retention=args.retention,
+                                             recovery_lookup=lambda parent,cid: archived_parent(client,parent,cid))
         if args.retention:
             from .retire_inbox import archive_plan
             manifest=archive_plan(records,report["decisions"],next_ledger)

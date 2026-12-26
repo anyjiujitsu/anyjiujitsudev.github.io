@@ -281,6 +281,11 @@ def validate_batch(record, object_key, mode):
         seen.add(cid)
         if any(e.get(f) is not None and not isinstance(e[f],str) for f in TEXT_FIELDS):
             raise ValueError("invalid_event_field")
+    if "recovery_of" in payload:
+        parent=payload["recovery_of"]
+        if (not isinstance(parent,str) or not HASH.fullmatch(parent) or parent==identifier
+                or len(events)!=1 or timestamp(events[0].get("approved_at")) is None):
+            raise ValueError("invalid_recovery_envelope")
     return events
 
 
@@ -438,7 +443,7 @@ def inspect_records(records, gyms, existing, today, mode):
     }
 
 
-def r2_records(mode):
+def r2_client():
     if os.environ.get("GITHUB_REPOSITORY") != REPO:
         raise ValueError("R2 preview is restricted to the ANY DEV repository.")
     account=os.environ.get("EVENTS_R2_ACCOUNT_ID","")
@@ -452,7 +457,13 @@ def r2_records(mode):
                         aws_access_key_id=access,aws_secret_access_key=secret,region_name="auto",
                         config=Config(signature_version="s3v4",connect_timeout=10,read_timeout=30,
                                       retries={"max_attempts":3,"mode":"standard"}))
-    # This client performs LIST and GET only, no write or delete. The token itself is read-only.
+    return client
+
+
+def r2_records(mode, *, client=None):
+    # Read-only, including when verifying the held archive.
+    if client is None:
+        client=r2_client()
     prefix=PREFIXES[mode]
     count=0
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=BUCKET,Prefix=prefix):

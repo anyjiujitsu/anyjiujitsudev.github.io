@@ -296,3 +296,35 @@ test('same candidate with two different deliveries returns distinct outcomes',as
   assert.equal((await check(env,id)).body.reason_codes[0],'host_name_differs_from_directory');
   assert.equal((await check(env,id2)).body.reason_codes[0],'directory_location_conflict');
 });
+
+test('single held recovery includes parent in delivery identity and retries remain identical',async()=>{
+  const {env,data}=setup();
+  const p=fixture();
+  p.events=p.events.slice(0,1); p.counts.approved=1;
+  const normal=await send(env,p);
+  p.recovery_of='a'.repeat(64);
+  const recovery=await send(env,p);
+  assert.equal(recovery.status,201);
+  assert.notEqual(recovery.body.delivery_id,normal.body.delivery_id);
+  assert.equal(data.get('approved/v2/'+recovery.body.delivery_id+'.json').payload.recovery_of,p.recovery_of);
+  p.generated_at='2026-12-24T00:00:00Z';
+  assert.equal((await send(env,p)).body.delivery_id,recovery.body.delivery_id);
+  p.recovery_of='b'.repeat(64);
+  assert.notEqual((await send(env,p)).body.delivery_id,recovery.body.delivery_id);
+  p.events[0].approved_at='2026-12-24T00:01:00Z';
+  assert.equal((await send(env,p)).status,201);
+});
+
+test('recovery rejects invalid parent, multiple candidates and missing approval timestamp',async()=>{
+  const {env,data}=setup();
+  const p=fixture(); p.recovery_of='a'.repeat(64);
+  assert.equal((await send(env,p)).status,422);
+  p.events=p.events.slice(0,1); p.counts.approved=1;
+  for (const invalid of [null,'a','A'.repeat(64),{},123]) {
+    p.recovery_of=invalid;
+    assert.equal((await send(env,p)).status,422);
+  }
+  p.recovery_of='a'.repeat(64); delete p.events[0].approved_at;
+  assert.equal((await send(env,p)).status,422);
+  assert.equal(data.size,0);
+});

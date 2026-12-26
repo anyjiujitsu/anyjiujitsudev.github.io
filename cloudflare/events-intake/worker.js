@@ -44,7 +44,7 @@ function validTimestamp(s) {
     Number(s.slice(11,13)) < 24 && Number(s.slice(14,16)) < 60 && Number(s.slice(17,19)) < 60;
 }
 function normalize(value) {
-  checkKeys(value, ['schema_version','source','run_date','generated_at','counts','events'], 'invalid_envelope');
+  checkKeys(value, ['schema_version','source','run_date','generated_at','counts','events','recovery_of'], 'invalid_envelope');
   if (value.schema_version !== '2.0') invalid('unsupported_schema');
   if (value.source !== SOURCE) invalid('invalid_source');
   if (!validDate(value.run_date)) invalid('invalid_run_date');
@@ -79,8 +79,12 @@ function normalize(value) {
     return normalized;
   });
   events.sort((a,b) => a.candidate_id < b.candidate_id ? -1 : a.candidate_id > b.candidate_id ? 1 : 0);
+  if (owns(value,'recovery_of') &&
+      (typeof value.recovery_of !== 'string' || !/^[a-f0-9]{64}$/.test(value.recovery_of) ||
+       events.length !== 1 || !events[0].approved_at)) invalid('invalid_recovery_envelope');
   return {schema_version:'2.0', source:SOURCE, run_date:value.run_date,
-    generated_at:value.generated_at, counts:{approved}, events};
+    generated_at:value.generated_at, counts:{approved}, events,
+    ...(owns(value,'recovery_of') ? {recovery_of:value.recovery_of} : {})};
 }
 async function digest(value) {
   return await crypto.subtle.digest('SHA-256', encoder.encode(value));
@@ -128,6 +132,12 @@ const REASON_TEXT = {
   past_event:'The event date has already passed.',
   same_day_start_passed:'The event has already started.',
   same_day_start_unknown:'The event is today but its start time could not be confirmed.',
+  recovery_requires_archived_hold:'A correction must refer to a verified earlier held delivery for this same event.',
+  recovery_requires_new_approval:'This correction must have a fresh approval timestamp after the earlier delivery.',
+  recovery_already_attempted_reapprove:'This exact correction was already held. Return to review and explicitly approve a fresh correction.',
+  multiple_active_recovery_versions:'Multiple active versions of this event were received. Wait for them to be held, then approve one corrected version.',
+  recovery_conflicting_held_source:'A separate held candidate references this occurrence. Resolve the duplicate before approving again.',
+  recovery_requires_retention:'Recovery requires the DEV archive and ledger to be enabled.',
   previously_held_requires_resolution:'This event was previously held and requires explicit resolution.',
   delivery_version_differs_from_processed_event:'This delivery differs from the processed version of the event.',
   processed_row_missing_from_csv:'The event was processed previously, but its row is no longer present in the repository CSV.',
@@ -281,6 +291,7 @@ export default {
       // Ignore delivery timestamp when hashing. Never overwrite a previously accepted batch.
       const {generated_at,...identity} = payload;
       const hash = Array.from(new Uint8Array(await digest(JSON.stringify(identity))), b => b.toString(16).padStart(2,'0')).join('');
+      if (payload.recovery_of === hash) invalid('invalid_recovery_envelope');
       const mode = test ? 'test' : 'approved';
       const key = (test ? 'test/approved/v2/' : 'approved/v2/') + hash + '.json';
       const record = {
