@@ -349,10 +349,14 @@ function competitionPayload(v,preview) {
   const {event_name,city,state,event_date,instagram_link}=v.fields;
   if (!plain(event_name,512) || !plain(city,128) || /^(unknown|tbd)$/i.test(city.trim())
       || !STATES.includes(state) || !validDate(event_date)) invalid('invalid_competition_fields');
-  if (!validProfile(instagram_link)) invalid('organizer_profile_required');
+  // Organizer contact is optional for calendar discoveries. An explicit
+  // approval of a possible match may publish without an Instagram profile.
+  // Canonicalize omitted, null and empty values to the same delivery identity.
+  const hasProfile=instagram_link!=null && instagram_link!=='';
+  if (hasProfile && !validProfile(instagram_link)) invalid('invalid_organizer_profile');
   const event={candidate_id:v.candidate_id,source_url:v.listing_url,revision:v.revision,
     approval_status:v.approval_status,category:v.category,event_name:event_name.trim(),
-    instagram_handle:instagram_link.match(PROFILE)[1].toLowerCase(),city:city.trim(),state,
+    instagram_handle:hasProfile ? instagram_link.match(PROFILE)[1].toLowerCase() : null,city:city.trim(),state,
     event_date_text:event_date};
   if (preview) return event;
   event.approved_at=v.approved_at;

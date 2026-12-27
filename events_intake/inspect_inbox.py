@@ -223,8 +223,13 @@ def validate_competition(e):
             or timestamp(e.get("approved_at")) is None
             or text(e.get("category")) not in COMP_CATEGORIES
             or e.get("category") != text(e.get("category"))
-            or not re.fullmatch("[a-z0-9_.]{1,30}", text(e.get("instagram_handle")))
             or not ISO_DATE.fullmatch(text(e.get("event_date_text")))):
+        raise ValueError("invalid_competition")
+    # Calendar events need a verified source listing, not an Instagram account.
+    # Validate a supplied handle, but accept absent organizer contact metadata.
+    ig = e.get("instagram_handle")
+    if ig is not None and ig != "" and (
+            not isinstance(ig, str) or not re.fullmatch("[a-z0-9_.]{1,30}", ig)):
         raise ValueError("invalid_competition")
     date.fromisoformat(e["event_date_text"])
     if "venue_coordinates" in e:

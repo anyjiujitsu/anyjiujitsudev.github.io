@@ -388,7 +388,9 @@ test('preview cannot submit and approval is off by default',async()=>{
 test('incorrect listing, old revision, malformed fields and exclusions are never sent',async()=>{
   for(const mutate of [
     v=>v.revision='c'.repeat(64),v=>v.candidate_id='smoothcomp:9',v=>v.source='ibjjf',
-    v=>v.environment='prod',v=>v.fields.event_name='=foo',v=>v.fields.instagram_link=null,
+    v=>v.environment='prod',v=>v.fields.event_name='=foo',v=>v.fields.city='',
+    v=>delete v.listing_url,v=>delete v.revision,v=>v.fields.instagram_link=123,
+    v=>v.fields.instagram_link='https://example.com/organizer/',
     v=>v.fields.event_date='2030-02-29',v=>v.fields.state='NY',v=>v.listing_url+='?x',
     v=>v.fields.instagram_link='https://www.instagram.com/p/abc/',v=>v.approval_status='pending',
     (v,f)=>{f.counts={existing:1};f.items[0].decision='existing';},
@@ -401,6 +403,37 @@ test('incorrect listing, old revision, malformed fields and exclusions are never
     assert.ok([409,422].includes(res.status));
     assert.equal(data.size,1);assert.equal(queue.length,0);
   }
+});
+test('possible match without organizer profile supports preview and explicit approval only',async()=>{
+  const {env,data,queue,preview,approved,feed}=competitionFixture();
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  feed.counts={possible:1};feed.items[0].decision='possible';
+  feed.items[0].fields.instagram_link=null;
+  feed.items[0].reasons=['Verify organizer Instagram'];
+  preview.fields.instagram_link=null;
+  const result=await send(env,preview,{path:COMP+'validate'});
+  assert.equal(result.status,200);
+  assert.equal(result.body.stored,false);assert.equal(result.body.queued,false);
+  assert.equal((await send(env,preview,{path:COMP+'approved'})).status,422);
+  assert.equal(data.size,1);assert.equal(queue.length,0);
+  approved.fields.instagram_link=null;
+  const path=COMP+'approved';
+  assert.equal((await send(env,approved,{path,token:null})).status,401);
+  const first=await send(env,approved,{path});
+  assert.equal(first.status,201);
+  const key='approved/v2/'+first.body.delivery_id+'.json';
+  assert.equal(data.get(key).payload.events[0].instagram_handle,null);
+  assert.equal(queue[0].object.key,key);
+  for(const missing of [undefined,'']) {
+    approved.fields.instagram_link=missing;
+    const retry=await send(env,approved,{path});
+    assert.equal(retry.status,200);
+    assert.equal(retry.body.delivery_id,first.body.delivery_id);
+    assert.equal(retry.body.duplicate,true);
+  }
+  assert.equal(data.size,2);
+  assert.equal((await send(env,null,{method:'GET',
+    path:'/v2/muse/approved/status?delivery_id='+first.body.delivery_id+'&candidate_id='+encodeURIComponent(approved.candidate_id)})).body.publication_status,'pending');
 });
 test('competition approval is idempotent through feed changes and archival',async()=>{
   const {env,data,queue,approved,feed}=competitionFixture();

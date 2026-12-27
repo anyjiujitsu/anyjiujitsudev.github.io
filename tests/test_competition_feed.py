@@ -19,7 +19,7 @@ BASE = dict(id=999001, title="Tap Cancer Out (ADULTS)", startdate="2030-11-13",
 SAMPLE = [BASE, dict(BASE, id=999002, title="Tap Cancer Out (KIDS)")]
 
 
-def worker_records(snapshot):
+def worker_records(snapshot, *, approved_possible=None):
     # Actual JS Worker connected to the Python publisher using in-memory R2 and Queue.
     source = r"""
     import {readFileSync} from 'node:fs';
@@ -29,7 +29,8 @@ def worker_records(snapshot):
         value:(a,b)=>timingSafeEqual(Buffer.from(a),Buffer.from(b))});
     const src=readFileSync('cloudflare/events-intake/worker.js');
     const worker=(await import('data:text/javascript;base64,'+src.toString('base64'))).default;
-    const db=new Map([['discovery/v1/smoothcomp.json',JSON.parse(readFileSync(0,'utf8'))]]);
+    const {snapshot,approved_possible}=JSON.parse(readFileSync(0,'utf8'));
+    const db=new Map([['discovery/v1/smoothcomp.json',snapshot]]);
     const keys=[];
     const env={MUSE_WEBHOOK_TOKEN:'b'.repeat(64),COMPETITION_PUBLICATION_ENABLED:'true',
       EVENTS_AUTOMATION_ENABLED:'true',EVENTS_TRIGGER_QUEUE:{send:m=>keys.push(m.object.key)},
@@ -44,15 +45,18 @@ def worker_records(snapshot):
     }
     const feed=await send('feed');
     for(const {candidate_id,revision,listing_url,fields,decision} of feed.items) {
-      if(decision!=='candidate') continue;
-      const v={candidate_id,revision,listing_url,fields,environment:'dev',schema_version:'1.0',
+      if(decision!=='candidate' && !(decision==='possible' && Object.hasOwn(approved_possible,candidate_id))) continue;
+      const approvedFields={...fields,...approved_possible[candidate_id]};
+      const v={candidate_id,revision,listing_url,fields:approvedFields,environment:'dev',schema_version:'1.0',
         source:'smoothcomp',category:'Comp',approval_status:'preview'};
       assert.equal((await send('validate',v)).stored,false);
       await send('approved',{...v,approval_status:'approved',approved_at:new Date().toISOString()});
     }
     console.log(JSON.stringify(keys.map(k=>[k,db.get(k)])));
     """
-    result = subprocess.run(["node","--input-type=module","-e",source], input=snapshot,
+    request = json.dumps(dict(snapshot=json.loads(snapshot),
+                              approved_possible=approved_possible or {})).encode()
+    result = subprocess.run(["node","--input-type=module","-e",source], input=request,
                             cwd=reader.ROOT, capture_output=True, timeout=30)
     if result.returncode:
         raise AssertionError(result.stderr.decode()[-1200:])
@@ -86,6 +90,58 @@ class CompetitionFeed(unittest.TestCase):
         again,_,out=publisher.plan_import(renamed,[],rows,ledger,NOW,retention=True)
         self.assertFalse(again)
         self.assertIn("processed_candidate_changed",out["hold_reasons"])
+
+    def test_black_fly_explicit_approval_without_instagram(self):
+        # Reproduce the reported QA edge case from the known calendar listing.
+        raw = dict(BASE, id=33517,
+                   title="The Black Fly Kids Northeast Brazilian Jiu-Jitsu Championship",
+                   startdate="2027-06-27", location_city="Rangeley, ME",
+                   location_lat=44.9733902, location_long=-70.6528523,
+                   url="https://smoothcomp.com/en/event/33517")
+        with patch.object(feed.sc,"catalog",return_value=[]):
+            snapshot = json.loads(feed.build([raw], NOW))
+        snapshot["generated_at"] = datetime.now(timezone.utc).isoformat()
+        item = snapshot["items"][0]
+        self.assertEqual(item["decision"],"possible")
+        self.assertEqual(item["reasons"],["Verify organizer Instagram"])
+        self.assertIsNone(item["fields"]["instagram_link"])
+        payload = json.dumps(snapshot).encode()
+        self.assertEqual(worker_records(payload),[])  # no automatic possible-match submission
+        records = worker_records(payload, approved_possible={
+            "smoothcomp:33517":{"event_name":"The Black Fly Kids"}})
+        self.assertEqual(len(records),1)
+        k,r = records[0]
+        event = r["payload"]["events"][0]
+        self.assertIsNone(event["instagram_handle"])
+        self.assertEqual(event["candidate_id"],item["candidate_id"])
+        self.assertEqual(event["source_url"],item["listing_url"])
+        self.assertEqual(event["revision"],item["revision"])
+        rows,ledger,report = publisher.plan_import(records,[],[],publisher.empty_ledger(),NOW,retention=True)
+        self.assertEqual(len(rows),1)
+        row = rows[0]
+        self.assertEqual({k:row[k] for k in ("EVENT","FOR","WHERE","CITY","STATE","DAY","DATE")},
+            dict(EVENT="Comp",FOR="The Black Fly Kids",WHERE="",CITY="Rangeley",STATE="Maine",
+                 DAY="Sunday",DATE="06/27/2027"))
+        receipt = publication_status.build_receipt(k,r,dict(report,mode="publish"),ledger,rows,[])
+        self.assertEqual(next(iter(receipt["candidates"].values()))["state"],"committed")
+        manifest=retire_inbox.archive_plan(records,report["decisions"],ledger)
+        retire_inbox.validate_manifest(manifest,ledger)
+        again,_,replayed = publisher.plan_import(records,[],rows,ledger,NOW,retention=True)
+        self.assertEqual(again,[])
+        self.assertEqual(replayed["counts"]["previously_processed"],1)
+        # A fresh ledger must still detect a pre-existing row.
+        again,_,duplicate = publisher.plan_import(records,[],rows,publisher.empty_ledger(),NOW)
+        self.assertEqual(again,[])
+        self.assertEqual(duplicate["counts"]["duplicate"],1)
+        for optional in ("",None):
+            e = dict(event,instagram_handle=optional)
+            reader.validate_competition(e)
+        omitted = dict(event)
+        del omitted["instagram_handle"]
+        reader.validate_competition(omitted)
+        for malformed in (123,[],{"handle":"x"},"not a handle","https://example.com/profile"):
+            with self.assertRaises(ValueError):
+                reader.validate_competition(dict(event,instagram_handle=malformed))
 
     def test_no_automatic_gym_link_or_overlap(self):
         records=worker_records(json.dumps(self.record).encode())
