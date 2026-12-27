@@ -15,6 +15,11 @@
       "row_sha256": "0465a0fb6adca7d049557ec798bb6cc22f63ff36b740850ffe4b3910711423da",
       "source_occurrence_sha256": "7af9416cf9d7b943da841d2f7dcdfb62d242fb5555a0a8b9ac2d13e471cf2ca5"
     },
+    "1ea25d3343683b5a154ff5fe5e3c1e65767696e6ec467b38892a4bc3ec51cfb1": {
+      "disposition": "published",
+      "row_sha256": "13526f3991ff17ca1defbdb7f4fabf7c7f983b17ec40d518da0577fc42ef567e",
+      "source_occurrence_sha256": "1ea25d3343683b5a154ff5fe5e3c1e65767696e6ec467b38892a4bc3ec51cfb1"
+    },
     "39c61812d2e4cd26a45a28c6db4873c3a818caa56d359dfa2833fd517ac5c237": {
       "disposition": "published",
       "row_sha256": "029f2c6ee13361df75777c41a5317f89044e7c213eb34ceb48dd774126189cf6",
@@ -35,6 +40,11 @@
       "row_sha256": "5ee2e362de5d17f2725a6cafd00ee802ff08847ab12ab152f7f403189dfb912b",
       "source_occurrence_sha256": "66f7c5ca9cc3fd874b9e12a757ae52f413d52feee678542259a30e5c8f304fcf"
     },
+    "689da90ae068c144470499f273e6b10f699b4765833a84e35b6bf7c8e2cdc8b0": {
+      "disposition": "published",
+      "row_sha256": "548cc7dc2e5632d6d6fa019f586746a35cbd08fc7a5fa188d7120130c1687d06",
+      "source_occurrence_sha256": "689da90ae068c144470499f273e6b10f699b4765833a84e35b6bf7c8e2cdc8b0"
+    },
     "8d4eefe3b7a41683386782903d541ef73956673ed1772d88acab64fb45e8aa05": {
       "disposition": "duplicate",
       "row_sha256": "f2f0464b4863b193fb9296c20aed539730d7e50235db70a3f5524ae9884d29dc",
@@ -54,6 +64,11 @@
       "disposition": "published",
       "row_sha256": "4e703349b0c63fd24d04cd3e3c1627541b2cb8e460ab86d583a5381ba41c4c01",
       "source_occurrence_sha256": "0ef501b70b6b4104c20fdc5cf05ff5194aa556d32aa3e36366163b0db29b291e"
+    },
+    "ee2b534b043751b30a052d22c3e518e2996b6dfa3b74a53f279447b85f2aa820": {
+      "disposition": "published",
+      "row_sha256": "bfe6a09baf3aaf10f715709cc457f81e1ed4964c2959a63d8c4794a783e65c5a",
+      "source_occurrence_sha256": "ee2b534b043751b30a052d22c3e518e2996b6dfa3b74a53f279447b85f2aa820"
     },
     "fe0abfb9fd4a9f07177df417d16e9d237104d86faaf969f4e8b486588c529448": {
       "disposition": "published",
