@@ -20,6 +20,9 @@ BUCKET = "anyjj-events-inbox-dev"
 SOURCE = "instagram-via-muse"
 PREFIXES = {"test": "test/approved/v2/", "approved": "approved/v2/"}
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__" and not __package__:
+    # The original inbox preview workflow starts this file by path.
+    sys.path.insert(0, str(ROOT))
 EVENT_FIELDS = ["EVENT", "FOR", "WHERE", "CITY", "STATE", "DAY", "DATE", "MEMBER",
                 "NONMEMBER", "PRESALE", "CASH", "VENMO", "SIGN UP", "LAT", "LON", "CREATED"]
 GYM_FIELDS = ["STATE", "CITY", "NAME", "IG", "SAT", "SUN", "OTA", "CREATED", "LAT", "LON"]
@@ -207,7 +210,60 @@ def venue_key(row):
     return (k[0], *k[2:])
 
 
+COMP_SOURCE = "smoothcomp-via-muse"
+COMP_CATEGORIES = {"Comp", "Comp (Invite)", "Tournament"}
+
+
+def validate_competition(e):
+    from competition_discovery.feed import LISTING
+    url = e.get("source_url")
+    match = LISTING.fullmatch(url) if isinstance(url, str) else None
+    if (not match or e.get("candidate_id") != "smoothcomp:" + match[1]
+            or not isinstance(e.get("revision"), str) or not HASH.fullmatch(e["revision"])
+            or timestamp(e.get("approved_at")) is None
+            or text(e.get("category")) not in COMP_CATEGORIES
+            or e.get("category") != text(e.get("category"))
+            or not re.fullmatch("[a-z0-9_.]{1,30}", text(e.get("instagram_handle")))
+            or not ISO_DATE.fullmatch(text(e.get("event_date_text")))):
+        raise ValueError("invalid_competition")
+    date.fromisoformat(e["event_date_text"])
+    if "venue_coordinates" in e:
+        pair = e["venue_coordinates"]
+        if (not isinstance(pair, list) or len(pair) != 2
+                or any(type(x) not in (float, int) for x in pair)
+                or not 40.95 <= pair[0] <= 47.55 or not -73.6 <= pair[1] <= -66.8):
+            raise ValueError("invalid_competition_coordinates")
+
+
+def competition_row(event, today):
+    name, city, region = text(event.get("event_name")), text(event.get("city")), state(event.get("state"))
+    when = date.fromisoformat(event["event_date_text"])
+    issues = []
+    if not safe_field(name) or any(c in name for c in "<>"):
+        issues.append("missing_or_unsafe_event_name")
+    if not safe_field(city) or any(c in city for c in "<>") or key(city) in ("unknown","tbd","") or not region:
+        issues.append("invalid_competition_location")
+    if when < today:
+        issues.append("past_event")
+    row = dict.fromkeys(EVENT_FIELDS, "")
+    row.update(EVENT=event["category"], FOR=name, CITY=city, STATE=region,
+               DATE=mdy(when), DAY=when.strftime("%A"), CREATED=mdy(today))
+    if "venue_coordinates" in event:
+        row["LAT"], row["LON"] = (str(x) for x in event["venue_coordinates"])
+    return row, None, issues
+
+
+def competition_key(row, aliases):
+    from competition_discovery.smoothcomp import identity
+    if key(row["EVENT"]) not in {"comp", "comp invite", "tournament"}:
+        return None
+    title, _, _, divisions = identity(row["FOR"], aliases)
+    return (title_key(title), divisions, *row_key(row)[3:])
+
+
 def normalize(event, gyms, today):
+    if text(event.get("candidate_id")).startswith("smoothcomp:"):
+        return competition_row(event, today)
     reasons = []
     category = next((c for c in CATEGORIES if key(c) == key(event.get("category"))), "")
     if not category:
@@ -262,18 +318,23 @@ def validate_batch(record, object_key, mode):
     if not isinstance(record, dict) or record.get("inbox_schema_version") != 2 or record.get("environment") != "dev" or record.get("mode") != mode or record.get("delivery_id") != identifier:
         raise ValueError("invalid_record_metadata")
     payload = record.get("payload")
-    if not isinstance(payload,dict) or payload.get("schema_version")!="2.0" or payload.get("source")!=SOURCE:
+    if not isinstance(payload,dict) or payload.get("schema_version")!="2.0" or payload.get("source") not in (SOURCE, COMP_SOURCE):
         raise ValueError("invalid_payload")
     events = payload.get("events")
     counts = payload.get("counts")
     if not isinstance(events,list) or len(events)>500 or not isinstance(counts,dict) or type(counts.get("approved")) is not int or counts["approved"] != len(events):
         raise ValueError("invalid_approved_count")
+    competition = payload.get("source") == COMP_SOURCE
+    if competition and (mode != "approved" or len(events) != 1):
+        raise ValueError("invalid_competition_envelope")
     seen=set()
     for e in events:
         if not isinstance(e,dict) or e.get("approval_status")!="approved":
             raise ValueError("unapproved_event")
         cid, url = e.get("candidate_id"),e.get("source_url")
-        if not isinstance(cid,str) or len(cid)>2048 or not isinstance(url,str) or not URL.fullmatch(url) or not (cid==url or cid.startswith(url+"|") and cid[len(url)+1:].strip()):
+        if competition:
+            validate_competition(e)
+        elif not isinstance(cid,str) or len(cid)>2048 or not isinstance(url,str) or not URL.fullmatch(url) or not (cid==url or cid.startswith(url+"|") and cid[len(url)+1:].strip()):
             raise ValueError("invalid_event_identity")
         if cid in seen:
             raise ValueError("duplicate_id_in_batch")
@@ -357,6 +418,8 @@ def resolve_versions(occurrences):
 def occurrence_metadata(event):
     """Sanitized source-occurrence identity independent of title edits and
     Instagram /p/ versus /reel/ routes; no raw URL in reports or ledger."""
+    if text(event.get("candidate_id")).startswith("smoothcomp:"):
+        return digest(event["candidate_id"]), None
     d, issue = parse_event_date(event.get("event_date_text"))
     times, uncertain = start_times(event.get("event_date_text"))
     if not times and not uncertain:
@@ -389,11 +452,20 @@ def inspect_records(records, gyms, existing, today, mode):
             raise ValueError("Too many events for one preview; reduce scope.")
         for e in approved:
             by_id[e["candidate_id"]].append((e,timestamp(record.get("received_at"))))
+    # Keep the ordinary Instagram-only path independent of discovery.
+    aliases = None
+    comp_existing = set()
+    comp_pending = defaultdict(list)
+    if any(cid.startswith("smoothcomp:") for cid in by_id):
+        from competition_discovery.smoothcomp import organizers
+        aliases = organizers(ROOT / "competition_organizers.csv")
     exact_existing=set()
     venue_existing=set()
     for r in existing:
         if parse_existing_date(r["DATE"]) is None:
             raise ValueError("Unparseable date in events.csv; review before importing.")
+        if aliases is not None:
+            comp_existing.add(competition_key(r, aliases))
         exact_existing.add(row_key(r)); venue_existing.add(venue_key(r))
     results=[]
     eligible=defaultdict(list)
@@ -412,10 +484,26 @@ def inspect_records(records, gyms, existing, today, mode):
             if row_key(row) in exact_existing:
                 item["status"]="duplicate"
                 item["reasons"].append("already_in_events_csv")
+            elif cid.startswith("smoothcomp:"):
+                ck = competition_key(row, aliases)
+                if ck in comp_existing:
+                    item["reasons"].append("competition_identity_conflict")
+                else:
+                    comp_pending[ck].append(item)
             elif venue_key(row) in venue_existing:
                 item["reasons"].append("same_venue_date_category_existing")
             else:
                 eligible[venue_key(row)].append(item)
+    if aliases is not None:
+        # Preserve Instagram priority when a second source overlaps in this run.
+        other = {competition_key(i["normalized_preview"], aliases)
+                 for group in eligible.values() for i in group}
+        for ck, group in comp_pending.items():
+            if ck in other or len({row_key(i["normalized_preview"]) for i in group}) > 1:
+                for i in group:
+                    i["reasons"].append("competition_identity_conflict")
+            else:
+                eligible[("smoothcomp", ck)] = group
     for items in eligible.values():
         # Distinct names at same venue/date/type can be true separate sessions,
         # but do not automatically treat them as such at this stage.

@@ -328,3 +328,132 @@ test('recovery rejects invalid parent, multiple candidates and missing approval 
   assert.equal((await send(env,p)).status,422);
   assert.equal(data.size,0);
 });
+
+const COMP='/v2/muse/competitions/';
+const SNAPSHOT='discovery/v1/smoothcomp.json';
+function competitionFixture() {
+  const {data,env}=setup();
+  const queue=[];
+  env.EVENTS_AUTOMATION_ENABLED='true';
+  env.EVENTS_TRIGGER_QUEUE={async send(message){queue.push(message);}};
+  const now=new Date().toISOString();
+  const shared={source:'smoothcomp',candidate_id:'smoothcomp:36615',
+    listing_url:'https://naga.smoothcomp.com/en/event/36615',revision:'b'.repeat(64),
+    fields:{event_name:'NAGA Grappling',instagram_link:'https://www.instagram.com/nagafighter/',
+      event_date:'2030-04-10',city:'Newtown',state:'CT'}};
+  const feed={ok:true,environment:'dev',schema_version:'1.0',source:'smoothcomp',
+    generated_at:now,as_of:now.slice(0,10),calendar_count:3,regional_count:1,
+    counts:{candidate:1},items:[{...structuredClone(shared),decision:'candidate',reasons:[],
+      venue_coordinates:[41.39,-73.28]}]};
+  data.set(SNAPSHOT,feed);
+  const preview={...shared,category:'Comp',schema_version:'1.0',environment:'dev',approval_status:'preview'};
+  const approved={...structuredClone(preview),approved_at:now,approval_status:'approved'};
+  return {env,data,queue,feed,preview,approved};
+}
+test('competition feed is private, fixed-key and read-only',async()=>{
+  const {env,data,queue,feed}=competitionFixture();
+  const path=COMP+'feed',method='GET';
+  assert.equal((await send(env,null,{method,path,token:null})).status,401);
+  assert.equal((await send(env,null,{method,path:path+'?key=other'})).status,404);
+  assert.equal((await send(env,{}, {path})).status,405);
+  const res=await send(env,null,{method,path});
+  assert.deepEqual(res.body,feed);
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.equal(data.size,1); assert.equal(queue.length,0);
+  data.clear();
+  assert.equal((await send(env,null,{method,path})).body.error,'feed_unavailable');
+});
+test('stale, wrong environment, inconsistent, duplicate and off-domain feeds fail closed',async()=>{
+  for(const mutate of [
+    f=>f.generated_at='2020-01-01T01:01:01Z',f=>f.environment='prod',
+    f=>f.counts.candidate=3,f=>f.items[0].listing_url='https://example.com/en/event/36615',
+    f=>{f.items.push(f.items[0]); f.regional_count=2; f.counts.candidate=2;}
+  ]) {
+    const {env,feed}=competitionFixture(); mutate(feed);
+    assert.equal((await send(env,null,{path:COMP+'feed',method:'GET'})).status,503);
+  }
+});
+test('preview cannot submit and approval is off by default',async()=>{
+  const {env,data,queue,preview,approved}=competitionFixture();
+  const path=COMP+'validate';
+  const res=await send(env,preview,{path});
+  assert.equal(res.status,200); assert.equal(res.body.stored,false); assert.equal(res.body.queued,false);
+  assert.equal((await send(env,approved,{path})).status,422);
+  assert.equal((await send(env,approved,{path:COMP+'approved'})).status,503);
+  assert.equal((await send(env,approved)).status,422);
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  assert.equal((await send(env,preview,{path:COMP+'approved'})).status,422);
+  assert.equal(data.size,1);assert.equal(queue.length,0);
+});
+test('incorrect listing, old revision, malformed fields and exclusions are never sent',async()=>{
+  for(const mutate of [
+    v=>v.revision='c'.repeat(64),v=>v.candidate_id='smoothcomp:9',v=>v.source='ibjjf',
+    v=>v.environment='prod',v=>v.fields.event_name='=foo',v=>v.fields.instagram_link=null,
+    v=>v.fields.event_date='2030-02-29',v=>v.fields.state='NY',v=>v.listing_url+='?x',
+    v=>v.fields.instagram_link='https://www.instagram.com/p/abc/',v=>v.approval_status='pending',
+    (v,f)=>{f.counts={existing:1};f.items[0].decision='existing';},
+    (v,f)=>{f.counts={seen:1};f.items[0].decision='seen';}
+  ]) {
+    const {env,data,queue,feed,approved}=competitionFixture();
+    env.COMPETITION_PUBLICATION_ENABLED='true';
+    mutate(approved,feed);
+    const res=await send(env,approved,{path:COMP+'approved'});
+    assert.ok([409,422].includes(res.status));
+    assert.equal(data.size,1);assert.equal(queue.length,0);
+  }
+});
+test('competition approval is idempotent through feed changes and archival',async()=>{
+  const {env,data,queue,approved,feed}=competitionFixture();
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  const path=COMP+'approved';
+  const r=await send(env,approved,{path});
+  assert.equal(r.status,201);
+  const id=r.body.delivery_id;
+  const key='approved/v2/'+id+'.json';
+  assert.equal(queue[0].object.key,key);
+  assert.equal(data.get(key).payload.source,'smoothcomp-via-muse');
+  assert.deepEqual(data.get(key).payload.events[0].venue_coordinates,[41.39,-73.28]);
+  feed.counts={existing:1};feed.items[0].decision='existing';
+  const retry=await send(env,approved,{path});
+  assert.equal(retry.status,200);assert.equal(retry.body.delivery_id,id);assert.equal(data.size,2);
+  const status='/v2/muse/approved/status?delivery_id='+id+'&candidate_id=smoothcomp%3A36615';
+  assert.equal((await send(env,null,{method:'GET',path:status})).body.publication_status,'pending');
+  const cid=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(approved.candidate_id))).toString('hex');
+  data.delete(key);data.set('status/v2/'+id+'.json',{schema:1,environment:'dev',delivery_id:id,
+    candidates:{[cid]:{state:'held',reasons:['past_event']}}});
+  data.delete(SNAPSHOT);
+  const n=queue.length;
+  assert.equal((await send(env,approved,{path})).body.duplicate,true);
+  assert.equal(queue.length,n);assert.equal(data.has(key),false);
+  assert.equal((await send(env,null,{method:'GET',path:status})).body.publication_status,'held');
+});
+test('manual correction can supply a missing handle and drops old coordinates on city edit',async()=>{
+  const {env,data,approved,feed}=competitionFixture();
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  feed.counts={possible:1};feed.items[0].decision='possible';
+  feed.items[0].fields.instagram_link=null;
+  approved.fields.city='New Haven';
+  approved.recovery_of='d'.repeat(64);
+  const r=await send(env,approved,{path:COMP+'approved'});
+  assert.equal(r.status,201);
+  const payload=data.get('approved/v2/'+r.body.delivery_id+'.json').payload;
+  assert.equal(payload.events[0].venue_coordinates,undefined);
+  assert.equal(payload.recovery_of,approved.recovery_of);
+});
+test('a queue error retries the identical stored record',async()=>{
+  const {env,data,approved,queue}=competitionFixture();
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  const sendQueue=env.EVENTS_TRIGGER_QUEUE.send;
+  env.EVENTS_TRIGGER_QUEUE.send=async()=>{throw Error('test queue error');};
+  const path=COMP+'approved';
+  assert.equal((await send(env,approved,{path})).status,503);
+  assert.equal(data.size,2);
+  const key=[...data.keys()].find(k=>k.startsWith('approved/'));
+  const record=structuredClone(data.get(key));
+  env.EVENTS_TRIGGER_QUEUE.send=sendQueue;
+  data.delete(SNAPSHOT);
+  const r=await send(env,approved,{path});
+  assert.equal(r.status,200);
+  assert.deepEqual(data.get(key),record);
+  assert.equal(queue[0].object.key,key);
+});

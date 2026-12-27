@@ -160,7 +160,7 @@ def identity(title, aliases):
 def catalog(path, aliases):
     result = []
     for i in rows(path, "EVENT FOR CITY STATE DATE"):
-        if norm(i["EVENT"]) not in {"comp", "comp invite"}:
+        if norm(i["EVENT"]) not in {"comp", "comp invite", "tournament"}:
             continue
         when = datetime.strptime(i["DATE"].strip(), "%m/%d/%Y").date()
         state = state_code(i["STATE"])

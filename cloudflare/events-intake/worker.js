@@ -125,6 +125,8 @@ const ROW_INDEXES = [0,1,2,3,4,6];
 const HEX = /^[a-f0-9]{64}$/;
 const REASON = /^[a-z][a-z0-9_]{0,95}$/;
 const REASON_TEXT = {
+  competition_identity_conflict:'A similar competition already exists for this date and city. Check the listing and division.',
+  invalid_competition_location:'Check the competition city and New England state.',
   multiple_or_range_dates:'The flyer contains multiple dates or a date range; approve each occurrence separately.',
   no_exact_directory_match:'The gym or organizer could not be matched to the directory.',
   directory_location_conflict:'The event location differs from the gym directory.',
@@ -271,34 +273,166 @@ async function publicationStatus(url,env) {
   return response(404,{ok:false,error:'status_not_found'});
 }
 
+// Private QA competition discovery. All paths and storage keys are fixed.
+const COMP_ROOT = '/v2/muse/competitions/';
+const COMP_SOURCE = 'smoothcomp';
+const STATES = ['CT','MA','ME','NH','RI','VT'];
+const PROFILE = /^https:\/\/www\.instagram\.com\/([a-zA-Z0-9_.]{1,30})\/$/;
+const LISTING = /^https:\/\/(?:[a-z0-9-]+\.)?smoothcomp\.com\/en\/event\/([1-9][0-9]*)\/?$/;
+const EDITABLE = ['event_name','instagram_link','city','state','event_date'];
+function plain(s,n) {
+  return typeof s==='string' && s.length<=n && s.trim() && !/[\u0000-\u001f\u007f<>]/.test(s)
+    && !/^[=+@-]/.test(s.trim());
+}
+function validProfile(s) {
+  const m = typeof s==='string' && s.match(PROFILE);
+  return m && !/^(?:p|reel|reels|tv|stories|explore|accounts)$/i.test(m[1])
+    && !/(?:^\.|\.$|\.\.)/.test(m[1]);
+}
+async function competitionFeed(env) {
+  const obj = await env.EVENTS_INBOX.get('discovery/v1/smoothcomp.json');
+  if (!obj) invalid('feed_unavailable',503);
+  if (obj.size>LIMIT) invalid('invalid_feed',503);
+  const f = await obj.json();
+  if (!object(f) || f.ok!==true || f.schema_version!=='1.0' || f.environment!=='dev'
+      || f.source!==COMP_SOURCE || !validTimestamp(f.generated_at) || !validDate(f.as_of)
+      || !Array.isArray(f.items) || !f.items.length || f.items.length>2000
+      || f.items.length!==f.regional_count || !object(f.counts)
+      || !Number.isSafeInteger(f.calendar_count) || f.calendar_count<f.items.length)
+    invalid('invalid_feed',503);
+  const age = Date.now()-Date.parse(f.generated_at);
+  if (age < -300000 || age>36*3600000) invalid('feed_stale',503);
+  const totals={candidate:0,possible:0,existing:0,seen:0}, ids=new Set();
+  for (const i of f.items) {
+    const m = typeof i?.listing_url==='string' && i.listing_url.match(LISTING);
+    const v = i?.fields;
+    if (!m || i.source!==COMP_SOURCE || i.candidate_id!==COMP_SOURCE+':'+m[1]
+        || ids.has(i.candidate_id) || typeof i.revision!=='string' || !HEX.test(i.revision)
+        || !object(v) || !validDate(v.event_date) || typeof v.event_name!=='string'
+        || !v.event_name.trim() || typeof v.city!=='string' || ![...STATES,''].includes(v.state)
+        || !(v.instagram_link===null || validProfile(v.instagram_link))
+        || !Array.isArray(i.reasons) || !i.reasons.every(r=>typeof r==='string')
+        || typeof i.decision!=='string' || !owns(totals,i.decision)
+        || (i.decision==='candidate' && (!v.instagram_link || !v.city.trim() || !v.state))
+        || (owns(i,'venue_coordinates') && (!Array.isArray(i.venue_coordinates)
+            || i.venue_coordinates.length!==2 || !i.venue_coordinates.every(Number.isFinite)
+            || i.venue_coordinates[0]<40.95 || i.venue_coordinates[0]>47.55
+            || i.venue_coordinates[1]<-73.6 || i.venue_coordinates[1]>-66.8)))
+      invalid('invalid_feed',503);
+    ids.add(i.candidate_id);
+    totals[i.decision]++;
+  }
+  if (Object.keys(f.counts).some(k=>!owns(totals,k)) ||
+      Object.keys(totals).some(k=>totals[k] !== (owns(f.counts,k)?f.counts[k]:0)))
+    invalid('invalid_feed',503);
+  return f;
+}
+
+function competitionPayload(v,preview) {
+  checkKeys(v,['environment','schema_version','source','candidate_id','listing_url','revision',
+    'category','approval_status','approved_at','fields','recovery_of'],'invalid_competition');
+  const m=typeof v.listing_url==='string' && v.listing_url.match(LISTING);
+  if (v.environment!=='dev' || v.schema_version!=='1.0' || v.source!==COMP_SOURCE
+      || !['Comp','Comp (Invite)','Tournament'].includes(v.category)
+      || !m || v.candidate_id!==COMP_SOURCE+':'+m[1] || v.listing_url.length>512
+      || typeof v.revision!=='string' || !HEX.test(v.revision)) invalid('invalid_competition');
+  if (preview) {
+    if (v.approval_status!=='preview' || owns(v,'approved_at') || owns(v,'recovery_of'))
+      invalid('preview_only');
+  } else {
+    if (v.approval_status!=='approved' || !validTimestamp(v.approved_at)
+        || Date.parse(v.approved_at)>Date.now()+300000) invalid('explicit_approval_required');
+    if (owns(v,'recovery_of') && (typeof v.recovery_of!=='string' || !HEX.test(v.recovery_of)))
+      invalid('invalid_recovery_envelope');
+  }
+  checkKeys(v.fields,EDITABLE,'invalid_fields');
+  const {event_name,city,state,event_date,instagram_link}=v.fields;
+  if (!plain(event_name,512) || !plain(city,128) || /^(unknown|tbd)$/i.test(city.trim())
+      || !STATES.includes(state) || !validDate(event_date)) invalid('invalid_competition_fields');
+  if (!validProfile(instagram_link)) invalid('organizer_profile_required');
+  const event={candidate_id:v.candidate_id,source_url:v.listing_url,revision:v.revision,
+    approval_status:v.approval_status,category:v.category,event_name:event_name.trim(),
+    instagram_handle:instagram_link.match(PROFILE)[1].toLowerCase(),city:city.trim(),state,
+    event_date_text:event_date};
+  if (preview) return event;
+  event.approved_at=v.approved_at;
+  return {schema_version:'2.0',source:'smoothcomp-via-muse',run_date:v.approved_at.slice(0,10),
+    generated_at:v.approved_at,counts:{approved:1},events:[event],
+    ...(owns(v,'recovery_of') ? {recovery_of:v.recovery_of} : {})};
+}
+
+async function checkCompetitionListing(event,env) {
+  const feed=await competitionFeed(env);
+  const item=feed.items.find(i=>i.candidate_id===event.candidate_id);
+  if (!item || item.listing_url!==event.source_url || item.revision!==event.revision)
+    invalid('review_latest_listing',409);
+  if (!['candidate','possible'].includes(item.decision)) invalid('excluded_listing',409);
+  if (event.city.toLowerCase()===item.fields.city.trim().toLowerCase()
+    && event.state===item.fields.state && item.venue_coordinates)
+    event.venue_coordinates=item.venue_coordinates;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const test = url.pathname === '/v2/muse/approved/test';
     const ping = url.pathname === '/v2/ping';
     const status = url.pathname === '/v2/muse/approved/status';
-    if (url.hostname !== HOST || !(status || test || ping || url.pathname === '/v2/muse/approved') || (!status && url.search)) return response(404,{ok:false,error:'not_found'});
-    if (request.method !== (status?'GET':'POST')) return response(405,{ok:false,error:'method_not_allowed'});
+    const feed = url.pathname === COMP_ROOT+'feed';
+    const validate = url.pathname === COMP_ROOT+'validate';
+    const competition = url.pathname === COMP_ROOT+'approved';
+    if (url.hostname !== HOST || !(feed || validate || competition || status || test || ping || url.pathname === '/v2/muse/approved') || (!status && url.search)) return response(404,{ok:false,error:'not_found'});
+    if (request.method !== ((status || feed)?'GET':'POST')) return response(405,{ok:false,error:'method_not_allowed'});
     if (!/^[a-f0-9]{64}$/.test(env.MUSE_WEBHOOK_TOKEN || '') || !env.EVENTS_INBOX || typeof env.EVENTS_INBOX.put !== 'function') {
       return response(503,{ok:false,error:'not_configured'});
     }
     try {
       if (!await authorized(request, env.MUSE_WEBHOOK_TOKEN)) return response(401,{ok:false,error:'unauthorized'});
+      if (feed) return response(200,await competitionFeed(env));
+      if (competition && (env.COMPETITION_PUBLICATION_ENABLED!=='true' ||
+          env.EVENTS_AUTOMATION_ENABLED!=='true' || typeof env.EVENTS_TRIGGER_QUEUE?.send!=='function'))
+        invalid('competition_publication_disabled',503);
       if (status) return await publicationStatus(url,env);
       if (ping) return response(200,{ok:true,environment:'dev',mode:'ping'});
       if (!/^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test((request.headers.get('Content-Type') || '').trim())) return response(415,{ok:false,error:'unsupported_media_type'});
-      const payload = normalize(await readBody(request));
+      const input = await readBody(request);
+      if (validate) {
+        const event=competitionPayload(input,true);
+        await checkCompetitionListing(event,env);
+        return response(200,{ok:true,environment:'dev',mode:'validate',stage:'validated',
+          candidate_id:event.candidate_id,stored:false,queued:false});
+      }
+      const payload = competition ? competitionPayload(input,false) : normalize(input);
       // Ignore delivery timestamp when hashing. Never overwrite a previously accepted batch.
       const {generated_at,...identity} = payload;
       const hash = Array.from(new Uint8Array(await digest(JSON.stringify(identity))), b => b.toString(16).padStart(2,'0')).join('');
       if (payload.recovery_of === hash) invalid('invalid_recovery_envelope');
       const mode = test ? 'test' : 'approved';
       const key = (test ? 'test/approved/v2/' : 'approved/v2/') + hash + '.json';
+      // Competition identity is computed before enrichment, so exact retries
+      // survive a changed/stale feed after the initial durable acceptance.
+      let accepted = false;
+      if (competition) {
+        const receipt = await statusRecord(env,'status/v2/'+hash+'.json');
+        const cid=Array.from(new Uint8Array(await digest(payload.events[0].candidate_id)),
+          b=>b.toString(16).padStart(2,'0')).join('');
+        if (receipt && receipt.schema===1 && receipt.environment==='dev' &&
+            receipt.delivery_id===hash && object(receipt.candidates) && owns(receipt.candidates,cid))
+          return response(200,{ok:true,environment:'dev',mode,delivery_id:hash,approved:1,stage:'received',duplicate:true});
+        const active=await statusRecord(env,key);
+        if (active) {
+          if (active.delivery_id!==hash || active.environment!=='dev' || active.mode!=='approved')
+            throw Error('Invalid accepted competition');
+          accepted=true;
+        } else {
+          await checkCompetitionListing(payload.events[0],env);
+        }
+      }
       const record = {
         inbox_schema_version:2, environment:'dev', mode, delivery_id:hash,
         received_at:new Date().toISOString(), payload
       };
-      const stored = await env.EVENTS_INBOX.put(key, JSON.stringify(record), {
+      const stored = accepted ? null : await env.EVENTS_INBOX.put(key, JSON.stringify(record), {
         onlyIf:new Headers({'If-None-Match':'*'}),
         httpMetadata:{contentType:'application/json'}
       });
