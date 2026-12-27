@@ -215,10 +215,37 @@ class TestInbox(unittest.TestCase):
                              record([b],"b",received_at="2026-12-24T14:00:00Z")],[gym()],[],TODAY,"test")
         self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
 
-    def test_restricted_or_unsafe_values_held(self):
-        r=inspect([event(open_to_all="No",event_name="=HYPERLINK(1)")])
-        self.assertIn("restricted_access",r["hold_reasons"])
-        self.assertIn("missing_or_unsafe_event_name",r["hold_reasons"])
+    def test_access_metadata_never_gates_approved_events(self):
+        for access in ("Yes", "No", "Members only", "Not open to all", "Private",
+                       "Invitation only", "Women only", "Not stated", "", None):
+            with self.subTest(access=access):
+                e=event(open_to_all=access, category="Women's Only",
+                        event_name="Women's Open Mat: 9AM",
+                        notes="Members only", caption="Not open to all")
+                r=inspect([e])
+                self.assertEqual(r["counts"],{"ready":1,"duplicate":0,"held":0})
+                self.assertEqual(r["results"][0]["normalized_preview"]["FOR"],e["event_name"])
+                self.assertEqual(e["open_to_all"],access)
+
+    def test_access_only_versions_are_not_conflicting(self):
+        a=event(open_to_all="Yes")
+        b=dict(a,open_to_all="Members only")
+        for events in ((a,b),(b,a)):
+            r=p.inspect_records([record([events[0]],"a"),record([events[1]],"b")],
+                                [gym()],[],TODAY,"test")
+            self.assertEqual(r["counts"],{"ready":1,"duplicate":0,"held":0})
+        b["event_name"]="Changed name"
+        r=p.inspect_records([record([a],"a"),record([b],"b")],[gym()],[],TODAY,"test")
+        self.assertIn("conflicting_versions_same_id",r["hold_reasons"])
+
+    def test_access_does_not_bypass_validation(self):
+        for changes,reason in (({"event_name":"=HYPERLINK(1)"},"missing_or_unsafe_event_name"),
+                               ({"city":"Boston"},"directory_location_conflict"),
+                               ({"event_date_text":"2026-12-23"},"past_event")):
+            r=inspect([event(open_to_all="No",**changes)])
+            self.assertEqual(r["hold_reasons"],{reason:1})
+        r=inspect([event(open_to_all=False)])
+        self.assertEqual(r["rejected_batches"][0]["reason"],"invalid_event_field")
 
     def test_no_unapproved_rows_even_in_mixed_batch(self):
         r=inspect([event("One"),event("Two",approval_status="pending")])

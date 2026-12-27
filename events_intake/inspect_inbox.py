@@ -223,9 +223,8 @@ def normalize(event, gyms, today):
     gym, match_method, issue = select_gym(event, gyms)
     if issue:
         reasons.append(issue)
-    approved_access = key(event.get("open_to_all"))
-    if approved_access in {"no", "members only", "not open to all", "private", "invitation only"}:
-        reasons.append("restricted_access")
+    # Access information is editorial metadata. Muse approval, not this
+    # field, determines whether an event is intended for publication.
     name_times = time_values(name)
     date_times, uncertain_time = start_times(event.get("event_date_text"))
     if uncertain_time or len(date_times) > 1:
@@ -302,7 +301,7 @@ def material_key(event, ignore_date=False):
         (event.get(f) or "") if f == "event_name" else
         text(event.get(f)) if f in {"source_url", "event_date_text"} else
         key(event.get(f))
-        for f in TEXT_FIELDS if not (ignore_date and f == "event_date_text")
+        for f in TEXT_FIELDS if f != "open_to_all" and not (ignore_date and f == "event_date_text")
     )
 
 

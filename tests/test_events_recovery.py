@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -74,6 +75,40 @@ class TestRecovery(unittest.TestCase):
         self.assertEqual(json.loads(self.client.data[status.receipt_key("b"*64)])["candidates"][self.cid]["state"],"committed")
         for rec in (new,self.old,correction(dict(GOOD,event_name="Changed: 9AM"),"c")):
             self.assertFalse(plan([rec],ledger,self.client)[0])
+
+    def test_recover_legacy_access_hold_without_changing_access(self):
+        # Reproduce a genuine pre-policy hold and its immutable receipt.
+        old_event=dict(BASE,host_name=GOOD["host_name"],open_to_all="No",
+                       category="Women's Only",event_name="Women's Open Mat: 9AM")
+        old=delivery(old_event)
+        client=ArchiveR2([])
+        current_normalize=reader.normalize
+        def legacy_normalize(e,gyms,today):
+            row,method,reasons=current_normalize(e,gyms,today)
+            if reader.key(e.get("open_to_all"))=="no":
+                reasons.append("restricted_access")
+            return row,method,reasons
+        with patch.object(reader,"normalize",legacy_normalize):
+            rows,ledger,report=plan([old])
+            self.assertFalse(rows)
+            self.assertEqual(report["hold_reasons"],{"restricted_access":1})
+            archive(old,rows,ledger,report,client)
+        prior_receipt=client.data[status.receipt_key("a"*64)]
+        new_event=dict(old_event,approved_at=GOOD["approved_at"])
+        unmarked=delivery(new_event,"b",received="2026-12-26T19:01:00Z")
+        self.assertIn("previously_held_requires_resolution",
+                      plan([unmarked],ledger,client)[2]["hold_reasons"])
+        new=correction(new_event)
+        rows,ledger,report=plan([new],ledger,client)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["FOR"],old_event["event_name"])
+        self.assertEqual(report["recovery_revalidations"],1)
+        self.assertEqual(new[1]["payload"]["events"][0]["open_to_all"],"No")
+        archive(new,rows,ledger,report,client)
+        self.assertEqual(client.data[status.receipt_key("a"*64)],prior_receipt)
+        self.assertEqual(json.loads(prior_receipt)["candidates"][self.cid]["reasons"],["restricted_access"])
+        self.assertEqual(json.loads(client.data[status.receipt_key("b"*64)])["candidates"][self.cid]["state"],"committed")
+        self.assertFalse(plan([new],ledger,client,existing=rows)[0])
 
     def test_legacy_archive_without_receipt(self):
         del self.client.data[status.receipt_key("a"*64)]

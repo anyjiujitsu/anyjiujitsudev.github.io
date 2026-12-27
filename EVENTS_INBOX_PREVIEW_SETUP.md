@@ -110,9 +110,13 @@ or commit the preview artifact. It expires after seven days.
   not the end (e.g. 5:00–7:00 PM starts at 5 PM). Ambiguous ranges and
   conflicts with stated title times are held. Do not infer prices,
   registration links or other unavailable fields; keep blanks.
-- Hold past events using the current Eastern calendar date, restricted
-  access notices, uncertain hosts, missing essential fields and unsafe
-  spreadsheet-leading characters.
+- Hold past events using the current Eastern calendar date, uncertain hosts,
+  missing essential fields and unsafe spreadsheet-leading characters.
+- Muse manual approval is authoritative for editorial access decisions.
+  The event-specific `open_to_all` field is informational only: it is retained
+  in the incoming record, but does not gate publication or create material
+  version conflicts. Historical holds still require explicit reapproval
+  through held-event recovery. Gym directory OTA is unchanged.
 - Compare normalized date/type/venue/city/state/title against current
   events.csv, including equivalent 9AM and 9:00AM titles. Multiple posts
   advertising the same normalized event produce one proposed row.
