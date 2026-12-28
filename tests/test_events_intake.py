@@ -247,6 +247,104 @@ class TestInbox(unittest.TestCase):
         r=inspect([event(open_to_all=False)])
         self.assertEqual(r["rejected_batches"][0]["reason"],"invalid_event_field")
 
+    def test_competition_without_directory_match_uses_approved_location(self):
+        for category in ("Comp","Comp (Invite)","Tournament"):
+            with self.subTest(category=category):
+                e=event(category=category,event_name="Newbreed Grappling",
+                        host_name="Newbreed BJJ",instagram_handle="@newbreedbjj",
+                        city="Newtown",state="CT",event_date_text="Sun 2027-02-21")
+                r=inspect([e])
+                self.assertEqual(r["counts"],{"ready":1,"duplicate":0,"held":0})
+                self.assertEqual(r["directory_matches"],0)
+                row=r["results"][0]["normalized_preview"]
+                self.assertEqual((row["EVENT"],row["FOR"],row["WHERE"],row["CITY"],row["STATE"],
+                                  row["DAY"],row["DATE"],row["LAT"],row["LON"]),
+                                 (category,"Newbreed Grappling","","Newtown","Connecticut",
+                                  "Sunday","02/21/2027","",""))
+
+    def test_competition_organizer_at_other_venue_is_not_a_gym_match(self):
+        e=event(category="Comp",event_name="Example Competition",city="Boston",state="MA",
+                event_date_text="2027-02-21")
+        result=inspect([e])
+        self.assertEqual(result["counts"]["ready"],1)
+        self.assertEqual(result["directory_matches"],0)
+        row=result["results"][0]["normalized_preview"]
+        self.assertEqual((row["WHERE"],row["CITY"],row["LAT"],row["LON"]),("","Boston","",""))
+        self.assertEqual(inspect([dict(e,category="Workshop")])["hold_reasons"],
+                         {"directory_location_conflict":1})
+
+    def test_verified_competition_gym_link_retained_coordinates_optional(self):
+        e=event(category="Comp",event_name="Example Competition",event_date_text="2027-02-21")
+        result=inspect([e])
+        self.assertEqual(result["counts"]["ready"],1)
+        self.assertEqual(result["directory_matches"],1)
+        row=result["results"][0]["normalized_preview"]
+        self.assertEqual((row["WHERE"],row["LAT"],row["LON"]),("Example Academy","42.1","-70.9"))
+        result=inspect([e],gyms=[dict(gym(),LAT="NaN")])
+        self.assertEqual(result["counts"]["ready"],1)
+        self.assertEqual(result["results"][0]["normalized_preview"]["WHERE"],"Example Academy")
+        self.assertEqual(result["results"][0]["normalized_preview"]["LAT"],"")
+
+    def test_verified_competition_gym_still_holds_ambiguous_venue_collision(self):
+        a=event("One",category="Comp",event_name="Example Championship",event_date_text="2027-02-21")
+        b=event("Two",category="Comp",event_name="Example Tournament",event_date_text="2027-02-21")
+        row=inspect([a])["results"][0]["normalized_preview"]
+        self.assertEqual(inspect([b],existing=[row])["hold_reasons"],
+                         {"same_venue_date_category_existing":1})
+        self.assertEqual(inspect([a,b])["hold_reasons"],
+                         {"possible_duplicate_same_venue_date_category":2})
+
+    def test_hosted_competition_still_needs_valid_explicit_details(self):
+        e=event(category="Comp",event_name="Underground VII",city="Rockland",state="ME",
+                event_date_text="Sat 2027-01-23",host_name=None,instagram_handle="@flowsubonly")
+        for changes,reason in (
+            ({"city":None},"invalid_competition_location"),
+            ({"city":"Unknown"},"invalid_competition_location"),
+            ({"city":"TBD"},"invalid_competition_location"),
+            ({"city":"=unsafe"},"invalid_competition_location"),
+            ({"state":"NY"},"invalid_competition_location"),
+            ({"state":None},"invalid_competition_location"),
+            ({"event_name":"<unsafe>"},"missing_or_unsafe_event_name"),
+            ({"event_name":"=unsafe"},"missing_or_unsafe_event_name"),
+            ({"event_date_text":"Jan 23"},"missing_explicit_date"),
+            ({"event_date_text":"2026-12-23"},"past_event"),
+            ({"event_date_text":"2027-01-23 to 2027-01-24"},"multiple_or_range_dates"),
+            ({"event_date_text":"Sun 2027-01-23"},"weekday_date_conflict"),
+            ({"event_date_text":"2027-01-23 9 AM; 5 PM"},"ambiguous_start_time"),
+        ):
+            with self.subTest(changes=changes):
+                result=inspect([dict(e,**changes)])
+                self.assertEqual(result["counts"]["held"],1)
+                self.assertIn(reason,result["hold_reasons"])
+        for category in ("Open Mat","Seminar","Workshop","Women's Only"):
+            result=inspect([dict(e,category=category)])
+            self.assertIn("no_exact_directory_match",result["hold_reasons"])
+            self.assertEqual(result["counts"]["ready"],0)
+
+    def test_hosted_competitions_same_city_date_are_not_all_one_venue(self):
+        e=event("Adults",category="Comp",event_name="Tap Cancer Out (ADULTS)",host_name=None,
+                instagram_handle="@tapcancerout",city="Danvers",state="MA",event_date_text="2027-11-13")
+        children=event("Kids",**{k:v for k,v in e.items() if k not in ("source_url","candidate_id","event_name")},
+                       event_name="Tap Cancer Out (KIDS)")
+        other=event("Other",category="Comp",event_name="Different Competition",host_name=None,
+                    instagram_handle=None,city="Danvers",state="MA",event_date_text="2027-11-13")
+        result=inspect([e,children,other])
+        self.assertEqual(result["counts"]["ready"],3)
+        existing=[result["results"][0]["normalized_preview"]]
+        self.assertEqual(inspect([e,children,other],existing=existing)["counts"],
+                         {"ready":2,"duplicate":1,"held":0})
+
+    def test_hosted_competition_exact_duplicate_and_variant_still_protected(self):
+        e=event("One",category="Comp",event_name="Newbreed Grappling",host_name=None,
+                instagram_handle="@newbreedbjj",city="Newtown",state="CT",event_date_text="2027-02-21")
+        same=event("Two",**{k:v for k,v in e.items() if k not in ("source_url","candidate_id")})
+        row=inspect([e])["results"][0]["normalized_preview"]
+        self.assertEqual(inspect([e,same])["counts"],{"ready":1,"duplicate":1,"held":0})
+        result=inspect([e],existing=[dict(row,FOR="Newbreed BJJ",EVENT="Tournament")])
+        self.assertEqual(result["hold_reasons"],{"competition_identity_conflict":1})
+        result=inspect([e,dict(same,event_name="Newbreed BJJ",category="Tournament")])
+        self.assertEqual(result["hold_reasons"],{"competition_identity_conflict":2})
+
     def test_no_unapproved_rows_even_in_mixed_batch(self):
         r=inspect([event("One"),event("Two",approval_status="pending")])
         self.assertEqual(r["unique_candidate_ids"],0)

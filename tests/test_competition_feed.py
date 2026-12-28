@@ -11,6 +11,7 @@ from unittest.mock import patch, Mock
 from competition_discovery import feed
 from events_intake import inspect_inbox as reader, publish_inbox as publisher
 from events_intake import publication_status, retire_inbox
+from test_events_intake import event, record
 
 NOW = datetime(2026,12,27,16,tzinfo=timezone.utc)
 BASE = dict(id=999001, title="Tap Cancer Out (ADULTS)", startdate="2030-11-13",
@@ -153,6 +154,25 @@ class CompetitionFeed(unittest.TestCase):
         records[0][1]["payload"]["source"]=reader.SOURCE
         with self.assertRaises(ValueError):
             publisher.plan_import(records,[],[],publisher.empty_ledger(),NOW)
+
+    def test_instagram_competition_duplicate_checks_are_symmetric(self):
+        calendar=worker_records(json.dumps(self.record).encode())
+        rows,_,_=publisher.plan_import(calendar,[],[],publisher.empty_ledger(),NOW)
+        ig=event("IGComp",category="Comp",event_name="Tap Cancer Out (ADULTS)",
+                 instagram_handle="@tapcancerout",host_name=None,city="Danvers",state="MA",
+                 event_date_text="2030-11-13")
+        ig_record=record([ig],mode="approved")
+        # An Instagram delivery cannot duplicate a calendar-published event.
+        self.assertEqual(publisher.plan_import([ig_record],[],rows,publisher.empty_ledger(),NOW)[2]["counts"]["duplicate"],1)
+        variant=record([dict(ig,category="Tournament")],mode="approved")
+        out,_,report=publisher.plan_import([variant],[],rows,publisher.empty_ledger(),NOW)
+        self.assertFalse(out)
+        self.assertEqual(report["hold_reasons"],{"competition_identity_conflict":1})
+        # In a mixed batch retain Instagram priority and publish the distinct
+        # Kids division without suppressing it merely for sharing a date/city.
+        out,_,report=publisher.plan_import(calendar+[ig_record],[],[],publisher.empty_ledger(),NOW)
+        self.assertEqual({r["FOR"] for r in out},{"Tap Cancer Out (ADULTS)","Tap Cancer Out (KIDS)"})
+        self.assertEqual(report["hold_reasons"],{"competition_identity_conflict":1})
 
     def test_revision_and_validation(self):
         with patch.object(feed.sc, "catalog",return_value=[]):

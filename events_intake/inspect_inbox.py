@@ -212,6 +212,7 @@ def venue_key(row):
 
 COMP_SOURCE = "smoothcomp-via-muse"
 COMP_CATEGORIES = {"Comp", "Comp (Invite)", "Tournament"}
+COMP_CATEGORY_KEYS = {key(c) for c in COMP_CATEGORIES}
 
 
 def validate_competition(e):
@@ -260,7 +261,7 @@ def competition_row(event, today):
 
 def competition_key(row, aliases):
     from competition_discovery.smoothcomp import identity
-    if key(row["EVENT"]) not in {"comp", "comp invite", "tournament"}:
+    if key(row["EVENT"]) not in COMP_CATEGORY_KEYS:
         return None
     title, _, _, divisions = identity(row["FOR"], aliases)
     return (title_key(title), divisions, *row_key(row)[3:])
@@ -271,10 +272,11 @@ def normalize(event, gyms, today):
         return competition_row(event, today)
     reasons = []
     category = next((c for c in CATEGORIES if key(c) == key(event.get("category"))), "")
+    is_comp = category in COMP_CATEGORIES
     if not category:
         reasons.append("unknown_category")
     name = event.get("event_name") if isinstance(event.get("event_name"), str) else ""
-    if not safe_field(name):
+    if not safe_field(name) or (is_comp and any(c in name for c in "<>")):
         reasons.append("missing_or_unsafe_event_name")
     d, issue = parse_event_date(event.get("event_date_text"))
     if issue:
@@ -282,7 +284,7 @@ def normalize(event, gyms, today):
     elif d < today:
         reasons.append("past_event")
     gym, match_method, issue = select_gym(event, gyms)
-    if issue:
+    if issue and not is_comp:
         reasons.append(issue)
     # Access information is editorial metadata. Muse approval, not this
     # field, determines whether an event is intended for publication.
@@ -296,20 +298,40 @@ def normalize(event, gyms, today):
     row = None
     if category and d and gym and safe_field(name):
         venue, city, region = text(gym["NAME"]), text(gym["CITY"]), state(gym["STATE"])
-        if not all(safe_field(x) for x in [venue, city, region]):
-            reasons.append("invalid_directory_location")
+        if (not all(safe_field(x) for x in [venue, city, region])
+                or (is_comp and any(c in venue + city for c in "<>"))):
+            if is_comp:
+                # An unreliable organizer-directory match is not venue evidence.
+                gym, match_method = None, None
+            else:
+                reasons.append("invalid_directory_location")
         else:
             row = dict.fromkeys(EVENT_FIELDS, "")
             row.update({"EVENT":category, "FOR":name, "WHERE":venue, "CITY":city, "STATE":region,
                         "DAY":d.strftime("%A"), "DATE":mdy(d), "CREATED":mdy(today)})
-            # Copy only finite valid gym coordinates; missing coords remain blank but held.
+            # Copy only finite valid gym coordinates. A competition does not
+            # require coordinates, just as a calendar-source competition does.
             try:
                 lat, lon = float(gym["LAT"]), float(gym["LON"])
                 if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
                     raise ValueError()
                 row.update(LAT=gym["LAT"], LON=gym["LON"])
             except (ValueError, TypeError):
-                reasons.append("missing_or_invalid_gym_coordinates")
+                if not is_comp:
+                    reasons.append("missing_or_invalid_gym_coordinates")
+    if is_comp and gym is None:
+        # An organizer can host a competition away from its own academy.
+        # Trust the explicitly approved event city/state, not a guessed gym.
+        # Blank WHERE is rendered as HOSTED LOCATION by the site.
+        city = location_text(event.get("city"))
+        region = state(event.get("state"))
+        if (not safe_field(city) or any(c in city for c in "<>")
+                or key(city) in {"unknown","tbd","not provided","not specified"} or not region):
+            reasons.append("invalid_competition_location")
+        elif d and safe_field(name):
+            row = dict.fromkeys(EVENT_FIELDS, "")
+            row.update(EVENT=category, FOR=name, CITY=city, STATE=region,
+                       DATE=mdy(d), DAY=d.strftime("%A"), CREATED=mdy(today))
     return row, match_method, reasons
 
 
@@ -457,11 +479,14 @@ def inspect_records(records, gyms, existing, today, mode):
             raise ValueError("Too many events for one preview; reduce scope.")
         for e in approved:
             by_id[e["candidate_id"]].append((e,timestamp(record.get("received_at"))))
-    # Keep the ordinary Instagram-only path independent of discovery.
+    # Competition identity must be checked symmetrically across both sources.
+    # Non-competition batches remain independent of the organizer catalog.
     aliases = None
     comp_existing = set()
     comp_pending = defaultdict(list)
-    if any(cid.startswith("smoothcomp:") for cid in by_id):
+    instagram_comp_pending = defaultdict(list)
+    if any(key(e.get("category")) in COMP_CATEGORY_KEYS
+           for occurrences in by_id.values() for e, _ in occurrences):
         from competition_discovery.smoothcomp import organizers
         aliases = organizers(ROOT / "competition_organizers.csv")
     exact_existing=set()
@@ -489,22 +514,48 @@ def inspect_records(records, gyms, existing, today, mode):
             if row_key(row) in exact_existing:
                 item["status"]="duplicate"
                 item["reasons"].append("already_in_events_csv")
-            elif cid.startswith("smoothcomp:"):
+            elif row["EVENT"] in COMP_CATEGORIES:
                 ck = competition_key(row, aliases)
                 if ck in comp_existing:
                     item["reasons"].append("competition_identity_conflict")
-                else:
+                elif cid.startswith("smoothcomp:"):
                     comp_pending[ck].append(item)
+                else:
+                    if row["WHERE"] and venue_key(row) in venue_existing:
+                        item["reasons"].append("same_venue_date_category_existing")
+                    instagram_comp_pending[ck].append(item)
             elif venue_key(row) in venue_existing:
                 item["reasons"].append("same_venue_date_category_existing")
             else:
                 eligible[venue_key(row)].append(item)
     if aliases is not None:
-        # Preserve Instagram priority when a second source overlaps in this run.
-        other = {competition_key(i["normalized_preview"], aliases)
-                 for group in eligible.values() for i in group}
+        # A blank hosted venue is not an identity. Separate competitions and
+        # divisions can share a city/date, so use the existing competition key
+        # for either source rather than the ordinary gym/date/category key.
+        # Keep the existing conservative ambiguity check for a real,
+        # directory-matched gym venue. It must never apply to blank WHERE.
+        verified_venues = defaultdict(list)
+        for group in instagram_comp_pending.values():
+            for i in group:
+                row = i["normalized_preview"]
+                if row["WHERE"] and not i["reasons"]:
+                    verified_venues[venue_key(row)].append(i)
+        for group in verified_venues.values():
+            if len({row_key(i["normalized_preview"]) for i in group}) > 1:
+                for i in group:
+                    i["reasons"].append("possible_duplicate_same_venue_date_category")
+        for ck, group in instagram_comp_pending.items():
+            if (any(i["reasons"] for i in group)
+                    or len({row_key(i["normalized_preview"]) for i in group}) > 1):
+                for i in group:
+                    if not i["reasons"]:
+                        i["reasons"].append("competition_identity_conflict")
+            else:
+                eligible[("instagram_comp", ck)] = group
+        # Retain Instagram priority, even if the competing IG group needs
+        # review. Do not publish the calendar copy to bypass an ambiguity.
         for ck, group in comp_pending.items():
-            if ck in other or len({row_key(i["normalized_preview"]) for i in group}) > 1:
+            if ck in instagram_comp_pending or len({row_key(i["normalized_preview"]) for i in group}) > 1:
                 for i in group:
                     i["reasons"].append("competition_identity_conflict")
             else:

@@ -110,6 +110,39 @@ class TestRecovery(unittest.TestCase):
         self.assertEqual(json.loads(client.data[status.receipt_key("b"*64)])["candidates"][self.cid]["state"],"committed")
         self.assertFalse(plan([new],ledger,client,existing=rows)[0])
 
+    def test_legacy_competition_directory_hold_requires_explicit_recovery(self):
+        for name,category,host,ig,city,region,day in (
+            ("Newbreed Grappling","Comp","Newbreed BJJ","@newbreedbjj","Newtown","CT","Sun 2027-02-21"),
+            ("Underground VII","Comp (Invite)",None,"@flowsubonly","Rockland","ME","Sat 2027-01-23"),
+        ):
+            with self.subTest(name=name):
+                e=dict(BASE,event_name=name,category=category,host_name=host,instagram_handle=ig,
+                       city=city,state=region,event_date_text=day)
+                cid=reader.digest(e["candidate_id"])
+                old=delivery(e)
+                client=ArchiveR2([])
+                # Simulate the legacy directory-only hold on an approved
+                # Instagram competition. Preserve the archived receipt.
+                with patch.object(reader,"normalize",return_value=(None,None,["no_exact_directory_match"])):
+                    rows,ledger,report=plan([old])
+                    self.assertFalse(rows)
+                    archive(old,rows,ledger,report,client)
+                old_receipt=client.data[status.receipt_key("a"*64)]
+                new_event=dict(e,approved_at=GOOD["approved_at"])
+                unmarked=delivery(new_event,"b",received="2026-12-26T19:01:00Z")
+                self.assertIn("previously_held_requires_resolution",
+                              plan([unmarked],ledger,client)[2]["hold_reasons"])
+                new=correction(new_event)
+                rows,ledger,report=plan([new],ledger,client)
+                self.assertEqual(len(rows),1)
+                self.assertEqual(report["recovery_revalidations"],1)
+                self.assertEqual((rows[0]["FOR"],rows[0]["WHERE"],rows[0]["CITY"]), (name,"",city))
+                archive(new,rows,ledger,report,client)
+                self.assertEqual(client.data[status.receipt_key("a"*64)],old_receipt)
+                self.assertEqual(json.loads(client.data[status.receipt_key("b"*64)])["candidates"][cid]["state"],"committed")
+                self.assertFalse(plan([new],ledger,client,existing=rows)[0])
+                self.assertIn(cid,ledger["holds"])
+    
     def test_legacy_archive_without_receipt(self):
         del self.client.data[status.receipt_key("a"*64)]
         self.assertEqual(len(plan([correction()],self.ledger,self.client)[0]),1)

@@ -22,6 +22,24 @@ def plan(events,existing=(),ledger=None,gyms=None):
 
 
 class TestPublication(unittest.TestCase):
+    def test_hosted_competition_does_not_relax_other_event_or_today_rules(self):
+        base=event("Comp",category="Comp",event_name="Underground VII",host_name=None,
+                   instagram_handle="@flowsubonly",city="Rockland",state="ME",
+                   event_date_text="Sat 2027-01-23")
+        seminar=event("Seminar",category="Seminar",event_name="Example Seminar",host_name=None,
+                      instagram_handle="@flowsubonly",city="Rockland",state="ME",
+                      event_date_text="Sat 2027-01-23")
+        rows,_,report=plan([base,seminar])
+        self.assertEqual([r["FOR"] for r in rows],["Underground VII"])
+        self.assertEqual(report["hold_reasons"],{"no_exact_directory_match":1})
+        for date_text,reason in (("2026-12-24","same_day_start_unknown"),
+                                 ("2026-12-24 9 AM","same_day_start_passed")):
+            rows,_,report=plan([dict(base,event_date_text=date_text)])
+            self.assertFalse(rows)
+            self.assertEqual(report["hold_reasons"],{reason:1})
+        rows,_,report=plan([dict(base,event_date_text="2026-12-24 5 PM")])
+        self.assertEqual(len(rows),1)
+
     def test_insert_replay_and_manual_removal(self):
         a=event()
         rows,ledger,r=plan([a])
