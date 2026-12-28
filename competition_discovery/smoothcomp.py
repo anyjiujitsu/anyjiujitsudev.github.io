@@ -121,7 +121,32 @@ def venue(rec):
     return None
 
 
+def ibjjf_identity(title):
+    """Normalize the standard IBJJF Open title to ANY's established naming.
+    Separate advertised Kids, Gi and No-Gi retain separate identity.
+    """
+    text = norm(title)
+    official = re.fullmatch(
+        r"(.+?) (kids )?international open ibjjf jiu jitsu (no gi )?championship(?: 20[0-9]{2})?", text)
+    compact = re.fullmatch(r"ibjjf (.+?) open(?: (kids|adults|gi|no gi|kids no gi|kids gi))?(?: 20[0-9]{2})?", text)
+    if official:
+        place, kids, nogi = official.groups()
+        divisions = ("KIDS", "NO GI") if kids and nogi else ("KIDS",) if kids else ("NO GI",) if nogi else ("GI",)
+    elif compact:
+        place, division = compact.groups()
+        divisions = {"kids":("KIDS",), "kids no gi":("KIDS","NO GI"),
+                     "kids gi":("KIDS",), "no gi":("NO GI",),
+                     "gi":("GI",), "adults":("GI",)}.get(division, ())
+    else:
+        return None
+    base = "IBJJF " + place.title() + " Open" + (" ("+" ".join(divisions)+")" if divisions else "")
+    return base, "ibjjf", "ibjjf", divisions
+
+
 def identity(title, aliases):
+    ib = ibjjf_identity(title)
+    if ib:
+        return ib
     text = norm(title)
     hits = [v for a, v in aliases.items() if " " + a + " " in " " + text + " "]
     orgs = set(hits)

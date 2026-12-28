@@ -275,10 +275,19 @@ async function publicationStatus(url,env) {
 
 // Private QA competition discovery. All paths and storage keys are fixed.
 const COMP_ROOT = '/v2/muse/competitions/';
-const COMP_SOURCE = 'smoothcomp';
+const COMP_SOURCES = ['smoothcomp','ibjjf'];
 const STATES = ['CT','MA','ME','NH','RI','VT'];
 const PROFILE = /^https:\/\/www\.instagram\.com\/([a-zA-Z0-9_.]{1,30})\/$/;
 const LISTING = /^https:\/\/(?:[a-z0-9-]+\.)?smoothcomp\.com\/en\/event\/([1-9][0-9]*)\/?$/;
+const IBJJF_LISTING = /^https:\/\/ibjjf\.com\/events\/(?:calendar|[a-z0-9]+(?:-[a-z0-9]+)*)$/;
+function validCompetitionIdentity(source,cid,url) {
+  if (typeof url!=='string' || url.length>512 || typeof cid!=='string') return false;
+  if (source==='smoothcomp') {
+    const match=url.match(LISTING);
+    return !!match && cid==='smoothcomp:'+match[1];
+  }
+  return source==='ibjjf' && /^ibjjf:[1-9][0-9]*$/.test(cid) && IBJJF_LISTING.test(url);
+}
 const EDITABLE = ['event_name','instagram_link','city','state','event_date'];
 function plain(s,n) {
   return typeof s==='string' && s.length<=n && s.trim() && !/[\u0000-\u001f\u007f<>]/.test(s)
@@ -289,24 +298,41 @@ function validProfile(s) {
   return m && !/^(?:p|reel|reels|tv|stories|explore|accounts)$/i.test(m[1])
     && !/(?:^\.|\.$|\.\.)/.test(m[1]);
 }
-async function competitionFeed(env) {
-  const obj = await env.EVENTS_INBOX.get('discovery/v1/smoothcomp.json');
+async function competitionFeed(env,source) {
+  if (!COMP_SOURCES.includes(source)) invalid('invalid_source');
+  const obj = await env.EVENTS_INBOX.get(source==='ibjjf'
+    ? 'discovery/v1/ibjjf.json' : 'discovery/v1/smoothcomp.json');
   if (!obj) invalid('feed_unavailable',503);
   if (obj.size>LIMIT) invalid('invalid_feed',503);
   const f = await obj.json();
   if (!object(f) || f.ok!==true || f.schema_version!=='1.0' || f.environment!=='dev'
-      || f.source!==COMP_SOURCE || !validTimestamp(f.generated_at) || !validDate(f.as_of)
-      || !Array.isArray(f.items) || !f.items.length || f.items.length>2000
+      || f.source!==source || !validTimestamp(f.generated_at) || !validDate(f.as_of)
+      || !Array.isArray(f.items) || (source==='smoothcomp' && !f.items.length) || f.items.length>2000
       || f.items.length!==f.regional_count || !object(f.counts)
       || !Number.isSafeInteger(f.calendar_count) || f.calendar_count<f.items.length)
     invalid('invalid_feed',503);
+  if (source==='ibjjf') {
+    const c=f.coverage, unresolved=f.unresolved_locations;
+    if (!object(c) || !Number.isSafeInteger(c.future_count) || c.future_count<=0
+      || c.future_count>f.calendar_count || !Number.isSafeInteger(c.published_count)
+      || c.published_count<=0 || c.published_count>f.calendar_count
+      || !Number.isSafeInteger(c.verified_us_count) || c.verified_us_count<=0
+      || c.verified_us_count>c.future_count || !Number.isSafeInteger(c.unresolved_location_count)
+      || c.unresolved_location_count<0 || !Array.isArray(unresolved)
+      || unresolved.length!==c.unresolved_location_count || unresolved.length>2000
+      || f.regional_count>c.future_count
+      || c.verified_us_count+c.unresolved_location_count>c.future_count
+      || !unresolved.every(u=>object(u) && typeof u.candidate_id==='string'
+        && /^ibjjf:[1-9][0-9]*$/.test(u.candidate_id) && plain(u.event_name,512)
+        && validDate(u.event_date) && plain(u.city,128) && plain(u.venue,512)))
+      invalid('invalid_feed',503);
+  }
   const age = Date.now()-Date.parse(f.generated_at);
   if (age < -300000 || age>36*3600000) invalid('feed_stale',503);
   const totals={candidate:0,possible:0,existing:0,seen:0}, ids=new Set();
   for (const i of f.items) {
-    const m = typeof i?.listing_url==='string' && i.listing_url.match(LISTING);
     const v = i?.fields;
-    if (!m || i.source!==COMP_SOURCE || i.candidate_id!==COMP_SOURCE+':'+m[1]
+    if (!i || i.source!==source || !validCompetitionIdentity(source,i.candidate_id,i.listing_url)
         || ids.has(i.candidate_id) || typeof i.revision!=='string' || !HEX.test(i.revision)
         || !object(v) || !validDate(v.event_date) || typeof v.event_name!=='string'
         || !v.event_name.trim() || typeof v.city!=='string' || ![...STATES,''].includes(v.state)
@@ -331,10 +357,9 @@ async function competitionFeed(env) {
 function competitionPayload(v,preview) {
   checkKeys(v,['environment','schema_version','source','candidate_id','listing_url','revision',
     'category','approval_status','approved_at','fields','recovery_of'],'invalid_competition');
-  const m=typeof v.listing_url==='string' && v.listing_url.match(LISTING);
-  if (v.environment!=='dev' || v.schema_version!=='1.0' || v.source!==COMP_SOURCE
+  if (v.environment!=='dev' || v.schema_version!=='1.0' || !COMP_SOURCES.includes(v.source)
       || !['Comp','Comp (Invite)','Tournament'].includes(v.category)
-      || !m || v.candidate_id!==COMP_SOURCE+':'+m[1] || v.listing_url.length>512
+      || !validCompetitionIdentity(v.source,v.candidate_id,v.listing_url)
       || typeof v.revision!=='string' || !HEX.test(v.revision)) invalid('invalid_competition');
   if (preview) {
     if (v.approval_status!=='preview' || owns(v,'approved_at') || owns(v,'recovery_of'))
@@ -360,13 +385,13 @@ function competitionPayload(v,preview) {
     event_date_text:event_date};
   if (preview) return event;
   event.approved_at=v.approved_at;
-  return {schema_version:'2.0',source:'smoothcomp-via-muse',run_date:v.approved_at.slice(0,10),
+  return {schema_version:'2.0',source:v.source+'-via-muse',run_date:v.approved_at.slice(0,10),
     generated_at:v.approved_at,counts:{approved:1},events:[event],
     ...(owns(v,'recovery_of') ? {recovery_of:v.recovery_of} : {})};
 }
 
-async function checkCompetitionListing(event,env) {
-  const feed=await competitionFeed(env);
+async function checkCompetitionListing(event,env,source) {
+  const feed=await competitionFeed(env,source);
   const item=feed.items.find(i=>i.candidate_id===event.candidate_id);
   if (!item || item.listing_url!==event.source_url || item.revision!==event.revision)
     invalid('review_latest_listing',409);
@@ -382,7 +407,9 @@ export default {
     const test = url.pathname === '/v2/muse/approved/test';
     const ping = url.pathname === '/v2/ping';
     const status = url.pathname === '/v2/muse/approved/status';
-    const feed = url.pathname === COMP_ROOT+'feed';
+    const feedSource = url.pathname === COMP_ROOT+'feed' ? 'smoothcomp' :
+      url.pathname === COMP_ROOT+'ibjjf/feed' ? 'ibjjf' : null;
+    const feed = feedSource!==null;
     const validate = url.pathname === COMP_ROOT+'validate';
     const competition = url.pathname === COMP_ROOT+'approved';
     if (url.hostname !== HOST || !(feed || validate || competition || status || test || ping || url.pathname === '/v2/muse/approved') || (!status && url.search)) return response(404,{ok:false,error:'not_found'});
@@ -392,7 +419,7 @@ export default {
     }
     try {
       if (!await authorized(request, env.MUSE_WEBHOOK_TOKEN)) return response(401,{ok:false,error:'unauthorized'});
-      if (feed) return response(200,await competitionFeed(env));
+      if (feed) return response(200,await competitionFeed(env,feedSource));
       if (competition && (env.COMPETITION_PUBLICATION_ENABLED!=='true' ||
           env.EVENTS_AUTOMATION_ENABLED!=='true' || typeof env.EVENTS_TRIGGER_QUEUE?.send!=='function'))
         invalid('competition_publication_disabled',503);
@@ -402,7 +429,7 @@ export default {
       const input = await readBody(request);
       if (validate) {
         const event=competitionPayload(input,true);
-        await checkCompetitionListing(event,env);
+        await checkCompetitionListing(event,env,input.source);
         return response(200,{ok:true,environment:'dev',mode:'validate',stage:'validated',
           candidate_id:event.candidate_id,stored:false,queued:false});
       }
@@ -429,7 +456,7 @@ export default {
             throw Error('Invalid accepted competition');
           accepted=true;
         } else {
-          await checkCompetitionListing(payload.events[0],env);
+          await checkCompetitionListing(payload.events[0],env,input.source);
         }
       }
       const record = {

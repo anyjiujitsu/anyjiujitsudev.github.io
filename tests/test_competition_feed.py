@@ -31,7 +31,7 @@ def worker_records(snapshot, *, approved_possible=None):
     const src=readFileSync('cloudflare/events-intake/worker.js');
     const worker=(await import('data:text/javascript;base64,'+src.toString('base64'))).default;
     const {snapshot,approved_possible}=JSON.parse(readFileSync(0,'utf8'));
-    const db=new Map([['discovery/v1/smoothcomp.json',snapshot]]);
+    const db=new Map([['discovery/v1/'+snapshot.source+'.json',snapshot]]);
     const keys=[];
     const env={MUSE_WEBHOOK_TOKEN:'b'.repeat(64),COMPETITION_PUBLICATION_ENABLED:'true',
       EVENTS_AUTOMATION_ENABLED:'true',EVENTS_TRIGGER_QUEUE:{send:m=>keys.push(m.object.key)},
@@ -44,12 +44,12 @@ def worker_records(snapshot, *, approved_possible=None):
       const data=await res.json();
       assert.equal(res.ok,true,JSON.stringify(data)); return data;
     }
-    const feed=await send('feed');
+    const feed=await send(snapshot.source==='ibjjf'?'ibjjf/feed':'feed');
     for(const {candidate_id,revision,listing_url,fields,decision} of feed.items) {
       if(decision!=='candidate' && !(decision==='possible' && Object.hasOwn(approved_possible,candidate_id))) continue;
       const approvedFields={...fields,...approved_possible[candidate_id]};
       const v={candidate_id,revision,listing_url,fields:approvedFields,environment:'dev',schema_version:'1.0',
-        source:'smoothcomp',category:'Comp',approval_status:'preview'};
+        source:snapshot.source,category:'Comp',approval_status:'preview'};
       assert.equal((await send('validate',v)).stored,false);
       await send('approved',{...v,approval_status:'approved',approved_at:new Date().toISOString()});
     }

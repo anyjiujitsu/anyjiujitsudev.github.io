@@ -211,15 +211,27 @@ def venue_key(row):
 
 
 COMP_SOURCE = "smoothcomp-via-muse"
+IBJJF_SOURCE = "ibjjf-via-muse"
+COMP_SOURCES = {COMP_SOURCE, IBJJF_SOURCE}
+COMP_PREFIXES = ("smoothcomp:", "ibjjf:")
 COMP_CATEGORIES = {"Comp", "Comp (Invite)", "Tournament"}
 COMP_CATEGORY_KEYS = {key(c) for c in COMP_CATEGORIES}
 
 
-def validate_competition(e):
-    from competition_discovery.feed import LISTING
+def validate_competition(e, source=COMP_SOURCE):
     url = e.get("source_url")
-    match = LISTING.fullmatch(url) if isinstance(url, str) else None
-    if (not match or e.get("candidate_id") != "smoothcomp:" + match[1]
+    cid = e.get("candidate_id")
+    if source == COMP_SOURCE:
+        from competition_discovery.feed import LISTING
+        match = LISTING.fullmatch(url) if isinstance(url, str) else None
+        valid_identity = bool(match and cid == "smoothcomp:" + match[1])
+    elif source == IBJJF_SOURCE:
+        from competition_discovery.ibjjf import LISTING, ID
+        valid_identity = bool(isinstance(url,str) and LISTING.fullmatch(url)
+                              and isinstance(cid,str) and ID.fullmatch(cid))
+    else:
+        valid_identity = False
+    if (not valid_identity or len(url)>512
             or not isinstance(e.get("revision"), str) or not HASH.fullmatch(e["revision"])
             or timestamp(e.get("approved_at")) is None
             or text(e.get("category")) not in COMP_CATEGORIES
@@ -268,7 +280,7 @@ def competition_key(row, aliases):
 
 
 def normalize(event, gyms, today):
-    if text(event.get("candidate_id")).startswith("smoothcomp:"):
+    if text(event.get("candidate_id")).startswith(COMP_PREFIXES):
         return competition_row(event, today)
     reasons = []
     category = next((c for c in CATEGORIES if key(c) == key(event.get("category"))), "")
@@ -345,13 +357,13 @@ def validate_batch(record, object_key, mode):
     if not isinstance(record, dict) or record.get("inbox_schema_version") != 2 or record.get("environment") != "dev" or record.get("mode") != mode or record.get("delivery_id") != identifier:
         raise ValueError("invalid_record_metadata")
     payload = record.get("payload")
-    if not isinstance(payload,dict) or payload.get("schema_version")!="2.0" or payload.get("source") not in (SOURCE, COMP_SOURCE):
+    if not isinstance(payload,dict) or payload.get("schema_version")!="2.0" or payload.get("source") not in {SOURCE, *COMP_SOURCES}:
         raise ValueError("invalid_payload")
     events = payload.get("events")
     counts = payload.get("counts")
     if not isinstance(events,list) or len(events)>500 or not isinstance(counts,dict) or type(counts.get("approved")) is not int or counts["approved"] != len(events):
         raise ValueError("invalid_approved_count")
-    competition = payload.get("source") == COMP_SOURCE
+    competition = payload.get("source") in COMP_SOURCES
     if competition and (mode != "approved" or len(events) != 1):
         raise ValueError("invalid_competition_envelope")
     seen=set()
@@ -360,7 +372,7 @@ def validate_batch(record, object_key, mode):
             raise ValueError("unapproved_event")
         cid, url = e.get("candidate_id"),e.get("source_url")
         if competition:
-            validate_competition(e)
+            validate_competition(e, payload["source"])
         elif not isinstance(cid,str) or len(cid)>2048 or not isinstance(url,str) or not URL.fullmatch(url) or not (cid==url or cid.startswith(url+"|") and cid[len(url)+1:].strip()):
             raise ValueError("invalid_event_identity")
         if cid in seen:
@@ -445,7 +457,7 @@ def resolve_versions(occurrences):
 def occurrence_metadata(event):
     """Sanitized source-occurrence identity independent of title edits and
     Instagram /p/ versus /reel/ routes; no raw URL in reports or ledger."""
-    if text(event.get("candidate_id")).startswith("smoothcomp:"):
+    if text(event.get("candidate_id")).startswith(COMP_PREFIXES):
         return digest(event["candidate_id"]), None
     d, issue = parse_event_date(event.get("event_date_text"))
     times, uncertain = start_times(event.get("event_date_text"))
@@ -518,7 +530,7 @@ def inspect_records(records, gyms, existing, today, mode):
                 ck = competition_key(row, aliases)
                 if ck in comp_existing:
                     item["reasons"].append("competition_identity_conflict")
-                elif cid.startswith("smoothcomp:"):
+                elif cid.startswith(COMP_PREFIXES):
                     comp_pending[ck].append(item)
                 else:
                     if row["WHERE"] and venue_key(row) in venue_existing:
@@ -559,7 +571,7 @@ def inspect_records(records, gyms, existing, today, mode):
                 for i in group:
                     i["reasons"].append("competition_identity_conflict")
             else:
-                eligible[("smoothcomp", ck)] = group
+                eligible[("calendar_comp", ck)] = group
     for items in eligible.values():
         # Distinct names at same venue/date/type can be true separate sessions,
         # but do not automatically treat them as such at this stage.

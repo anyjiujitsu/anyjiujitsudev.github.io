@@ -490,3 +490,87 @@ test('a queue error retries the identical stored record',async()=>{
   assert.deepEqual(data.get(key),record);
   assert.equal(queue[0].object.key,key);
 });
+
+const IBJJF_SNAPSHOT='discovery/v1/ibjjf.json';
+const IBJJF_FEED=COMP+'ibjjf/feed';
+function ibjjfFixture() {
+  const {env,data,queue,feed,preview,approved}=competitionFixture();
+  const item={...feed.items[0],source:'ibjjf',candidate_id:'ibjjf:876001',
+    listing_url:'https://ibjjf.com/events/boston-spring-international-open-ibjjf-jiu-jitsu-championship-2030',
+    fields:{event_name:'IBJJF Boston Spring Open (GI)',instagram_link:'https://www.instagram.com/ibjjf/',
+      city:'Boston',state:'MA',event_date:'2030-05-04'}};
+  delete item.venue_coordinates;
+  const ib={...feed,source:'ibjjf',items:[item],
+    coverage:{future_count:3,published_count:2,verified_us_count:2,unresolved_location_count:0},
+    unresolved_locations:[]};
+  data.set(IBJJF_SNAPSHOT,ib);
+  const v={...preview,source:item.source,candidate_id:item.candidate_id,
+    listing_url:item.listing_url,revision:item.revision,fields:{...item.fields}};
+  return {env,data,queue,feed,ib,preview:v,approved:{...v,approval_status:'approved',approved_at:approved.approved_at}};
+}
+test('IBJJF authenticated read-only feed is independent and accepts trustworthy zero',async()=>{
+  const {env,data,queue,feed,ib}=ibjjfFixture();
+  assert.equal((await send(env,null,{path:IBJJF_FEED,method:'GET',token:null})).status,401);
+  assert.equal((await send(env,null,{path:IBJJF_FEED+'?source=other',method:'GET'})).status,404);
+  assert.deepEqual((await send(env,null,{path:COMP+'feed',method:'GET'})).body,feed);
+  assert.deepEqual((await send(env,null,{path:IBJJF_FEED,method:'GET'})).body,ib);
+  ib.items=[];ib.counts={};ib.regional_count=0;
+  assert.equal((await send(env,null,{path:IBJJF_FEED,method:'GET'})).status,200);
+  ib.coverage.verified_us_count=0;
+  assert.equal((await send(env,null,{path:IBJJF_FEED,method:'GET'})).status,503);
+  data.delete(IBJJF_SNAPSHOT);
+  assert.equal((await send(env,null,{path:IBJJF_FEED,method:'GET'})).body.error,'feed_unavailable');
+  assert.deepEqual((await send(env,null,{path:COMP+'feed',method:'GET'})).body,feed);
+  assert.equal(queue.length,0);assert.equal(data.size,1);
+});
+test('invalid IBJJF feed source, timestamps, identity and geographic coverage fail closed',async()=>{
+  for(const mutate of [
+    f=>f.source='smoothcomp',f=>f.generated_at='2020-01-01T00:00:00Z',
+    f=>f.coverage.future_count=0,f=>f.items[0].candidate_id='smoothcomp:876001',
+    f=>f.items[0].listing_url='https://ibjjf.com.evil.example/events/boston',
+    f=>f.coverage.unresolved_location_count=1,f=>f.counts.candidate=2
+  ]) {
+    const {env,ib}=ibjjfFixture();mutate(ib);
+    assert.equal((await send(env,null,{path:IBJJF_FEED,method:'GET'})).status,503);
+  }
+});
+test('IBJJF validation is nonwriting; approval retains identity, status and exact retries',async()=>{
+  const {env,data,queue,preview,approved,ib}=ibjjfFixture();
+  const p=COMP+'validate', a=COMP+'approved';
+  const checked=await send(env,preview,{path:p});
+  assert.equal(checked.status,200);assert.equal(checked.body.stored,false);
+  assert.equal(queue.length,0);assert.equal(data.size,2);
+  assert.equal((await send(env,approved,{path:a})).status,503);
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  const r=await send(env,approved,{path:a});
+  assert.equal(r.status,201);
+  const key='approved/v2/'+r.body.delivery_id+'.json';
+  assert.equal(data.get(key).payload.source,'ibjjf-via-muse');
+  assert.equal(data.get(key).payload.events[0].candidate_id,approved.candidate_id);
+  assert.equal(queue[0].object.key,key);
+  const status='/v2/muse/approved/status?delivery_id='+r.body.delivery_id+'&candidate_id='+encodeURIComponent(approved.candidate_id);
+  assert.equal((await send(env,null,{method:'GET',path:status})).body.publication_status,'pending');
+  data.delete(IBJJF_SNAPSHOT);
+  assert.equal((await send(env,approved,{path:a})).body.delivery_id,r.body.delivery_id);
+});
+test('source isolation, stale revisions, exclusions and unknown venue block new IBJJF submission',async()=>{
+  for(const mutate of [
+    v=>v.source='smoothcomp',v=>v.candidate_id='smoothcomp:36615',
+    v=>v.candidate_id='ibjjf:999999',v=>v.listing_url='https://ibjjf.com/events/different',
+    v=>v.revision='c'.repeat(64),v=>v.fields.state='',v=>v.environment='prod',
+    (v,f)=>{f.items[0].decision='existing';f.counts={existing:1};}
+  ]) {
+    const {env,data,queue,approved,ib}=ibjjfFixture();env.COMPETITION_PUBLICATION_ENABLED='true';
+    mutate(approved,ib);
+    assert.ok([409,422].includes((await send(env,approved,{path:COMP+'approved'})).status));
+    assert.equal(data.size,2);assert.equal(queue.length,0);
+  }
+});
+test('calendar-only listing is reviewable with stable ID and manually corrected city/state',async()=>{
+  const {env,ib,approved}=ibjjfFixture();
+  ib.items[0].listing_url=approved.listing_url='https://ibjjf.com/events/calendar';
+  ib.items[0].fields.state='';ib.items[0].decision='possible';ib.counts={possible:1};
+  ib.items[0].reasons=['Verify venue state'];
+  env.COMPETITION_PUBLICATION_ENABLED='true';
+  assert.equal((await send(env,approved,{path:COMP+'approved'})).status,201);
+});
